@@ -1,0 +1,10 @@
+# ==============================================================================
+# 生产数据库配置：PostgreSQL（默认数据库）
+# 部署位置：/opt/trusttpcm/services/tpcm-admin/config/application-db-pg.yml
+# ==============================================================================
+spring:
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    url: jdbc:postgresql://127.0.0.1:5432/actrust_db?currentSchema=public&reWriteBatchedInserts=true
+    username: actrust
+    password: TrustDB@15793

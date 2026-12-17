@@ -1,0 +1,12 @@
+# ============================================================================
+# 数据库配置：PostgreSQL（默认数据库）
+# 说明：纯 YAML 配置，不依赖环境变量；
+#       默认 dev / prod 已内置 PostgreSQL，如需显式切换可在 application.yml 设为 dev,db-pg 或 prod,db-pg
+# ============================================================================
+spring:
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    # reWriteBatchedInserts=true 开启批量写入改写优化，显著提升批量插入吞吐
+    url: jdbc:postgresql://127.0.0.1:5432/actrust_db?currentSchema=public&reWriteBatchedInserts=true
+    username: actrust
+    password: TrustDB@15793

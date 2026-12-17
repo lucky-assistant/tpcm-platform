@@ -1,0 +1,13 @@
+# ============================================================================
+# 数据库配置：MariaDB（同时兼容 MySQL，初始化请导入 sql/init_mysql.sql）
+# 说明：纯 YAML 配置，不依赖环境变量；
+#       直接将 application.yml 的 spring.profiles.active 改为 dev,db-mariadb 或 prod,db-mariadb，
+#       或生产在 Jar 同级 ./config/application-db-mariadb.yml 中修改连接信息即可自动覆盖生效。
+# ============================================================================
+spring:
+  datasource:
+    driver-class-name: org.mariadb.jdbc.Driver
+    # MariaDB 驱动使用 timezone 指定时区（默认 UTF-8），rewriteBatchedStatements=true 开启批量操作优化
+    url: jdbc:mariadb://127.0.0.1:3306/actrust_db?timezone=Asia/Shanghai&rewriteBatchedStatements=true
+    username: actrust
+    password: TrustDB@15793

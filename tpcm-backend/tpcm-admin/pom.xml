@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.acjs.tpcm</groupId>
+        <artifactId>tpcm-backend</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>tpcm-admin</artifactId>
+    <name>tpcm-admin</name>
+    <description>Web 服务启动入口与多环境全局配置装配模块</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.acjs.tpcm</groupId>
+            <artifactId>tpcm-system</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.acjs.tpcm</groupId>
+            <artifactId>tpcm-biz</artifactId>
+        </dependency>
+        <!-- 默认同时内置 PostgreSQL（由 framework 传递引入）与 MariaDB 运行期驱动，一包支持双库切换 -->
+        <dependency>
+            <groupId>org.mariadb.jdbc</groupId>
+            <artifactId>mariadb-java-client</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-autoconfigure</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-starter-logging</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>tpcm-admin</finalName>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

@@ -1,0 +1,49 @@
+# Java & Maven
+*.class
+target/
+build/
+out/
+*.jar
+*.war
+*.nar
+*.ear
+*.zip
+*.tar.gz
+*.rar
+hs_err_pid*
+replay_pid*
+dependency-reduced-pom.xml
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.jar
+
+# IntelliJ IDEA & IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.classpath
+.project
+.settings/
+.factorypath
+.apt_generated/
+*.swp
+*.swo
+*~
+
+# Node & Frontend
+node_modules/
+dist/
+dist-ssr/
+dist-release/
+*.tsbuildinfo
+*.local
+.vite/
+coverage/
+
+# Logs & OS
+*.log
+logs/
+.DS_Store
+Thumbs.db
+Desktop.ini

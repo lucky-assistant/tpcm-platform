@@ -1,0 +1,49 @@
+/**
+ * 全局设计令牌（CSS 变量）基础默认值
+ * 说明：
+ * 1. 所有页面与组件统一引用 --tpcm-* 与 Element Plus --el-* 变量；
+ * 2. 具体 16 套深浅主题色值由 src/styles/themes.ts 定义，并在应用挂载前由 stores/theme.ts 动态注入至根节点，
+ *    此处仅保留首帧基础兜底值与布局尺寸常量。
+ */
+
+:root {
+  /* 主题主色与全局圆角（由 stores/theme.ts 动态覆写） */
+  --tpcm-primary: #2563eb;
+  --tpcm-radius: 8px;
+
+  /* 语义状态辅助色 */
+  --tpcm-info: #2563eb;
+  --tpcm-success: #059669;
+  --tpcm-warning: #d97706;
+  --tpcm-danger: #dc2626;
+
+  /* 默认布局尺寸 */
+  --tpcm-sidebar-width: 228px;
+  --tpcm-sidebar-collapsed-width: 64px;
+  --tpcm-header-height: 56px;
+
+  /* 默认表面与文字色（Pure 浅色基底兜底） */
+  --tpcm-bg-page: #f3f5f9;
+  --tpcm-bg-card: #ffffff;
+  --tpcm-bg-subtle: #f8fafc;
+  --tpcm-bg-header: #ffffff;
+  --tpcm-text-primary: #1e293b;
+  --tpcm-text-regular: #475569;
+  --tpcm-text-secondary: #64748b;
+  --tpcm-border-color: #e2e8f0;
+  --tpcm-shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05);
+  --tpcm-shadow-float: 0 10px 28px rgba(15, 23, 42, 0.14);
+
+  /* 默认侧边栏配色（Pure 浅色协调侧栏兜底） */
+  --tpcm-sidebar-bg: #ffffff;
+  --tpcm-sidebar-border: #e2e8f0;
+  --tpcm-sidebar-text: #334155;
+  --tpcm-sidebar-hover-bg: #f1f5f9;
+  --tpcm-sidebar-active-bg: #eff6ff;
+  --tpcm-sidebar-active-text: var(--tpcm-primary);
+  --tpcm-sidebar-active-indicator: var(--tpcm-primary);
+  --tpcm-sidebar-logo-text: #0f172a;
+
+  /* 同步 Element Plus 基础圆角 */
+  --el-border-radius-base: var(--tpcm-radius);
+}

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.acjs.tpcm</groupId>
+        <artifactId>tpcm-backend</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>tpcm-biz</artifactId>
+    <name>tpcm-biz</name>
+    <description>独立业务扩展模块（外层按业务域划界，内层简洁 MVC，与 tpcm-system 物理隔离）</description>
+
+    <dependencies>
+        <!-- 依赖技术底座与系统基础模块，严格保持单向无环：common <- framework <- system <- biz <- admin -->
+        <dependency>
+            <groupId>com.acjs.tpcm</groupId>
+            <artifactId>tpcm-framework</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.acjs.tpcm</groupId>
+            <artifactId>tpcm-system</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-starter-logging</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+    </dependencies>
+</project>

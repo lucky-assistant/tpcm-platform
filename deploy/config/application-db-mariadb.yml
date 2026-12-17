@@ -1,0 +1,10 @@
+# ==============================================================================
+# 生产数据库配置：MariaDB / MySQL（可选切换 Profile: prod,db-mariadb）
+# 部署位置：/opt/trusttpcm/services/tpcm-admin/config/application-db-mariadb.yml
+# ==============================================================================
+spring:
+  datasource:
+    driver-class-name: org.mariadb.jdbc.Driver
+    url: jdbc:mariadb://127.0.0.1:3306/actrust_db?timezone=Asia/Shanghai&rewriteBatchedStatements=true
+    username: actrust
+    password: TrustDB@15793

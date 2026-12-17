@@ -1,0 +1,120 @@
+/**
+ * 全局基础重置与通用业务页面辅助样式
+ * 设计原则：干净、克制、易读，面向企业管理后台，不做花哨炫技动效。
+ */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+  font-size: 14px;
+  color: var(--tpcm-text-primary);
+  background-color: var(--tpcm-bg-page);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 统一页面容器与卡片风格 */
+.tpcm-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tpcm-card {
+  background: var(--tpcm-bg-card);
+  border: 1px solid var(--tpcm-border-color);
+  border-radius: var(--tpcm-radius);
+  box-shadow: var(--tpcm-shadow-card);
+  padding: 16px 18px;
+}
+
+/* 搜索筛选工具栏 */
+.tpcm-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tpcm-toolbar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.tpcm-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 页面标题与简明引导文字 */
+.tpcm-section-title {
+  margin: 0 0 4px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--tpcm-text-primary);
+}
+
+.tpcm-section-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--tpcm-text-secondary);
+  line-height: 1.5;
+}
+
+/* 表格底部分页右对齐容器 */
+.tpcm-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+/* 表单项下方的辅助说明小字，帮助管理员看懂每一项配置含义 */
+.tpcm-form-tip {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--tpcm-text-secondary);
+}
+
+/* 等宽代码/密钥/TraceId文本 */
+.tpcm-mono {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12.5px;
+}
+
+/* Element Plus 卡片与弹窗圆角联动 */
+.el-card,
+.el-dialog,
+.el-message-box {
+  border-radius: var(--tpcm-radius) !important;
+}
+
+/* 滚动条细化 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.65);
+}

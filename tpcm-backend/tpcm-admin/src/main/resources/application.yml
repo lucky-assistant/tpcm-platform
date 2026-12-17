@@ -1,0 +1,74 @@
+# ============================================================================
+# 应用核心全局配置文件
+# 端口 9919（纯 HTTP，由前置 Nginx 终结单向 HTTPS 并反向代理至 /tpcm）
+# ============================================================================
+server:
+  port: 9919
+  servlet:
+    context-path: /tpcm
+  shutdown: graceful
+
+spring:
+  application:
+    name: tpcm-admin
+  profiles:
+    # 默认激活 dev（经下方 group 自动附带 db-pg，即默认 PostgreSQL）；
+    # 切换 MariaDB 直接改为 dev,db-mariadb 或 prod,db-mariadb 即可覆盖数据库配置
+    active: dev
+    group:
+      dev:
+        - db-pg
+      prod:
+        - db-pg
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  servlet:
+    multipart:
+      max-file-size: 1024MB
+      # 为大体积离线升级包及 multipart 表单边界头预留裕量（与 Nginx client_max_body_size 1050m 对齐）
+      max-request-size: 1050MB
+  quartz:
+    # 显式声明内存调度（虽为默认值，但显式标注可清晰区分于 11 张 QRTZ_* 表的 jdbc 模式；多节点同步通过 Redis 广播完成）
+    job-store-type: memory
+    properties:
+      org.quartz.threadPool.threadCount: 8
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+
+# 系统基础设施开关配置（缓存与会话底座统一使用 Redis，见 spring.data.redis）
+tpcm:
+  security:
+    sm4-master-key: a7e3c91f48b206d5e19a34c7b8f2604d
+    ignore-urls:
+      - /health/ping
+  file:
+    upload-dir: /opt/trusttpcm/data/uploads
+  upgrade:
+    current-version: 1.0.0.0
+    storage-dir: /opt/trusttpcm/data/upgrades
+    backup-dir: /opt/trusttpcm/data/backups
+    script-path: /opt/trusttpcm/scripts/upgrade.sh
+  slow-sql:
+    threshold-ms: 500
+    max-recent-size: 100
+  netty:
+    # 内置终端 TCP 服务默认关闭，开启后监听 9010 端口
+    enabled: false
+    port: 9010
+    reader-idle-seconds: 90
+  ntp:
+    # 远程 NTP 自动校时开关（默认关闭）
+    enabled: false
+    # 本地宿主机时钟恶意篡改秒级侦测哨兵独立开关（默认关闭；纯断网环境可单独设为 true 仅审计告警不连 NTP）
+    tamper-detect-enabled: false
+    servers:
+      - ntp.aliyun.com
+      - cn.pool.ntp.org
+    sync-interval-seconds: 60
+    drift-threshold-ms: 2000
+    max-allow-offset-ms: 86400000
+    modify-system-clock: true

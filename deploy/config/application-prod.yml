@@ -1,0 +1,47 @@
+# ==============================================================================
+# 生产交付外部覆盖配置：application-prod.yml
+# 部署位置：/opt/trusttpcm/services/tpcm-admin/config/application-prod.yml
+# ==============================================================================
+server:
+  port: 9919
+  servlet:
+    context-path: /tpcm
+
+spring:
+  datasource:
+    type: com.zaxxer.hikari.HikariDataSource
+    hikari:
+      pool-name: TpcmProdPool
+      minimum-idle: 8
+      maximum-pool-size: 32
+      connection-timeout: 10000
+      idle-timeout: 300000
+      max-lifetime: 1800000
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6379
+      password: TrustRedis@15793
+      database: 0
+      timeout: 3s
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+tpcm:
+  security:
+    sm4-master-key: a7e3c91f48b206d5e19a34c7b8f2604d
+  file:
+    upload-dir: /opt/trusttpcm/data/uploads
+  upgrade:
+    current-version: 1.0.0.0
+    storage-dir: /opt/trusttpcm/data/upgrades
+    backup-dir: /opt/trusttpcm/data/backups
+    script-path: /opt/trusttpcm/scripts/upgrade.sh
+  netty:
+    enabled: false
+    port: 9010
+    reader-idle-seconds: 90

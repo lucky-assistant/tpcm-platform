@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.acjs.tpcm</groupId>
+        <artifactId>tpcm-backend</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>tpcm-common</artifactId>
+    <name>tpcm-common</name>
+    <description>纯洁通用工具与基础契约模块（零Web/ORM/Redis依赖，可直接拷贝至任意Java项目使用）</description>
+
+    <!--
+      设计铁律：本模块严禁引入 Spring Web、Servlet、MyBatis、Redis、POI 等重型或框架绑定依赖！
+      仅保留 Jackson（JSON序列化）、BouncyCastle（国密套件）、Commons Compress（多格式归档）与 SLF4J-API（日志门面接口）。
+    -->
+    <dependencies>
+        <!-- Jackson（已原生内置 java.time 序列化支持） -->
+        <dependency>
+            <groupId>tools.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcprov-jdk18on</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-compress</artifactId>
+        </dependency>
+
+        <!-- 单元测试依赖（仅限 test 作用域，不污染编译与运行期纯洁边界） -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

@@ -1,0 +1,30 @@
+# ============================================================================
+# 生产环境配置 (prod)
+# 说明：本文件仅维护生产环境差异项（连接池、Redis、关闭 Swagger），不依赖环境变量；
+#       数据库连接信息统一收口在 application-db-pg.yml（默认）与 application-db-mariadb.yml，
+#       生产交付时可在 tpcm-admin.jar 同级放置 ./config/application-prod.yml 或 ./config/application-db-*.yml 自动覆盖。
+# ============================================================================
+spring:
+  datasource:
+    type: com.zaxxer.hikari.HikariDataSource
+    hikari:
+      pool-name: TpcmProdPool
+      minimum-idle: 8
+      maximum-pool-size: 32
+      connection-timeout: 10000
+      idle-timeout: 300000
+      max-lifetime: 1800000
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6379
+      password: TrustRedis@15793
+      database: 0
+      timeout: 3s
+
+# 生产环境强制关闭在线接口文档，防止等保安全扫描暴露接口元数据
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

@@ -1,0 +1,15 @@
+-- ============================================================================
+-- 增量升级 SQL 标准幂等写法模板 (PostgreSQL)
+-- 规范：
+--   1. 所有 DDL / DML 必须幂等（IF NOT EXISTS / ON CONFLICT DO NOTHING）；
+--   2. upgrade.sh 通过 psql -1 -v ON_ERROR_STOP=1 单事务原子执行，失败整体回滚。
+-- ============================================================================
+
+-- 示例 1：幂等新增系统配置项
+INSERT INTO sys_config (
+    id, config_key, config_name, config_value, config_group, builtin_flag, remark_text,
+    create_by, create_time, update_by, update_time
+) VALUES (
+    60099, 'system.example.feature_flag', '示例特性开关', 'false', 'SYSTEM', 0, '增量升级模板示例项（可按需替换）',
+    10001, NOW(), 10001, NOW()
+) ON CONFLICT (config_key) DO NOTHING;
