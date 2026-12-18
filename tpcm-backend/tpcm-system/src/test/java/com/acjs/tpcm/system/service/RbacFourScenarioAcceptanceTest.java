@@ -13,6 +13,7 @@ import com.acjs.tpcm.framework.security.manager.PermissionChecker;
 import com.acjs.tpcm.framework.security.manager.ServerCryptoService;
 import com.acjs.tpcm.framework.security.manager.TokenSessionManager;
 import com.acjs.tpcm.framework.security.model.LoginUser;
+import com.acjs.tpcm.system.domain.dto.MenuSaveDTO;
 import com.acjs.tpcm.system.domain.dto.RoleGrantPermDTO;
 import com.acjs.tpcm.system.domain.dto.RoleSaveDTO;
 import com.acjs.tpcm.system.domain.dto.UserQueryDTO;
@@ -25,6 +26,7 @@ import com.acjs.tpcm.system.domain.entity.SysRoleDept;
 import com.acjs.tpcm.system.domain.entity.SysRoleMenu;
 import com.acjs.tpcm.system.domain.entity.SysUser;
 import com.acjs.tpcm.system.domain.entity.SysUserRole;
+import com.acjs.tpcm.system.domain.vo.MenuTreeVO;
 import com.acjs.tpcm.system.domain.vo.PermTreeVO;
 import com.acjs.tpcm.system.domain.vo.UserVO;
 import com.acjs.tpcm.system.mapper.SysDeptMapper;
@@ -342,6 +344,48 @@ class RbacFourScenarioAcceptanceTest {
         assertDoesNotThrow(() -> userService.resetUserPassword(resetPwdDto(devStaffId)));
         assertThrows(BizException.class, () -> userService.saveUser(editUserDto(mgr1Id, "mgr1", "自改角色", 101L, 1, List.of(devSubRoleId))));
         assertThrows(BizException.class, () -> userService.resetUserPassword(resetPwdDto(mgr1Id)));
+
+        // =========================================================================
+        // 场景 5：菜单管理真实闭环（sysadmin 停用自身菜单 -> 重登 -> 仍可在管理树看到并重新启用，同时严禁触碰共享目录/高权菜单）
+        // =========================================================================
+        loginAsUser(10002L); // sysadmin
+        Set<Long> sysAdminManageMenuIds = collectMenuTreeIds(menuService.listManageMenuTree(null));
+        assertTrue(sysAdminManageMenuIds.contains(30105L));  // 组织部门
+        assertFalse(sysAdminManageMenuIds.contains(30210L)); // 审计日志查询（无权）
+
+        // 5.1 禁止隐藏含他人子权限的共享目录「系统核心管理」
+        MenuSaveDTO hideSharedDir = new MenuSaveDTO();
+        hideSharedDir.setId(30100L);
+        hideSharedDir.setParentId(0L);
+        hideSharedDir.setMenuName("系统核心管理");
+        hideSharedDir.setMenuType(1);
+        hideSharedDir.setPermCode("sys:dir:manage");
+        hideSharedDir.setVisibleFlag(0);
+        hideSharedDir.setStatusFlag(1);
+        assertThrows(BizException.class, () -> menuService.saveMenu(hideSharedDir));
+
+        // 5.2 停用自身拥有的叶子页面「组织部门(30105)」-> 重登后侧边栏消失，但在菜单管理树仍可见且可重新启用
+        MenuSaveDTO disableOwnMenu = new MenuSaveDTO();
+        disableOwnMenu.setId(30105L);
+        disableOwnMenu.setParentId(30100L);
+        disableOwnMenu.setMenuName("组织部门");
+        disableOwnMenu.setMenuType(2);
+        disableOwnMenu.setPermCode("sys:dept:view");
+        disableOwnMenu.setRoutePath("/system/dept");
+        disableOwnMenu.setStatusFlag(0);
+        assertDoesNotThrow(() -> menuService.saveMenu(disableOwnMenu));
+
+        // 模拟停用后会话重登：permCodes 不再含 sys:dept:view，但仍可在管理树看到并恢复启用
+        LoginUser sysAdminRelogin = loginAsUser(10002L);
+        assertFalse(sysAdminRelogin.getPermCodes().contains("sys:dept:view"));
+        assertFalse(collectMenuTreeIds(menuService.buildUserNavMenuTree(10002L, false)).contains(30105L));
+        assertTrue(collectMenuTreeIds(menuService.listManageMenuTree(null)).contains(30105L));
+
+        disableOwnMenu.setStatusFlag(1);
+        assertDoesNotThrow(() -> menuService.saveMenu(disableOwnMenu));
+        LoginUser sysAdminRestored = loginAsUser(10002L);
+        assertTrue(sysAdminRestored.getPermCodes().contains("sys:dept:view"));
+        assertTrue(collectMenuTreeIds(menuService.buildUserNavMenuTree(10002L, false)).contains(30105L));
     }
 
     /* ==================== 场景辅助方法 ==================== */
@@ -432,6 +476,18 @@ class RbacFourScenarioAcceptanceTest {
         q.setPageSize(100);
         PageResult<UserVO> page = userService.pageUsers(q);
         return page.getRecords().stream().map(UserVO::getUserAccount).collect(Collectors.toSet());
+    }
+
+    private Set<Long> collectMenuTreeIds(List<MenuTreeVO> nodes) {
+        Set<Long> ids = new HashSet<>();
+        if (nodes == null) {
+            return ids;
+        }
+        for (MenuTreeVO n : nodes) {
+            ids.add(n.getId());
+            ids.addAll(collectMenuTreeIds(n.getChildren()));
+        }
+        return ids;
     }
 
     private Set<Long> collectPermTreeIds(List<PermTreeVO> nodes) {
