@@ -526,6 +526,9 @@ class RbacFourScenarioAcceptanceTest {
 
         addMenu(30100L, 0L, "系统核心管理", 1, "sys:dir:manage");
         addMenu(30105L, 30100L, "组织部门", 2, "sys:dept:view");
+        addMenu(30106L, 30105L, "新增部门", 3, "sys:dept:create");
+        addMenu(30107L, 30105L, "编辑部门", 3, "sys:dept:update");
+        addMenu(30108L, 30105L, "删除部门", 3, "sys:dept:delete");
         addMenu(30110L, 30100L, "用户管理", 2, "sys:user:view");
         addMenu(30111L, 30110L, "新增用户", 3, "sys:user:create");
         addMenu(30112L, 30110L, "编辑用户", 3, "sys:user:update");
@@ -550,7 +553,7 @@ class RbacFourScenarioAcceptanceTest {
         addMenu(40100L, 0L, "业务订单管理", 2, "biz:order:view");
 
         // 三员内置绑定
-        bindMenus(20002L, 30100L, 30105L, 30110L, 30111L, 30112L, 30113L, 30114L, 30115L, 30116L, 30125L, 30170L, 30172L);
+        bindMenus(20002L, 30100L, 30105L, 30106L, 30107L, 30108L, 30110L, 30111L, 30112L, 30113L, 30114L, 30115L, 30116L, 30125L, 30170L, 30172L);
         bindMenus(20003L, 30100L, 30110L, 30112L, 30115L, 30116L, 30118L, 30120L, 30121L, 30122L, 30123L, 30124L, 30140L, 30141L);
         bindMenus(20004L, 30200L, 30210L, 30211L);
     }

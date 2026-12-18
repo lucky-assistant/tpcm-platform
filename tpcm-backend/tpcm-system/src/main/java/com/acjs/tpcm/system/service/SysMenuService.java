@@ -313,7 +313,7 @@ public class SysMenuService {
                 }
             }
             // 先校验后代权限覆盖性：防止非超管通过修改/隐藏/停用共享父目录（如“系统核心管理”）间接影响其他管理员的高权子菜单
-            assertAllDescendantsOwned(current.getId(), operator, grantedIds);
+            assertAllDescendantsOwned(current, operator, grantedIds);
             if (existingPerm == null) {
                 // 对无 permCode 的节点，仍需校验当前操作者确实持有该节点授权，避免越权篡改他人页面路由或空目录
                 if (grantedIds == null) {
@@ -369,35 +369,47 @@ public class SysMenuService {
     /**
      * 校验目标节点下所有子孙节点均落在非超管自身权限范围内，
      * 防止通过停用、隐藏（visibleFlag=0）、改路由或移动共享父目录间接破坏其他管理员的高权子菜单。
+     * <p>
+     * 防坑说明：若目标父菜单本身已处于停用态（{@code statusFlag=0}），重登后其启用态子按钮会因祖先停用而被
+     * {@code filterWithEnabledAncestors} 排除在会话 {@code permCodes} 之外；此时只要该子节点在 {@code sys_role_menu}
+     * 中确实归属于当前操作者，仍允许操作者重新启用自己先前停用的父菜单。
+     * </p>
      */
-    private void assertAllDescendantsOwned(Long rootId, LoginUser operator, Set<Long> cachedGrantedIds) {
+    private void assertAllDescendantsOwned(SysMenu root, LoginUser operator, Set<Long> cachedGrantedIds) {
         List<SysMenu> all = menuMapper.selectList(new LambdaQueryWrapper<SysMenu>()
                 .select(SysMenu::getId, SysMenu::getParentId, SysMenu::getMenuName, SysMenu::getPermCode, SysMenu::getStatusFlag));
         Map<Long, List<SysMenu>> childrenMap = new HashMap<>();
         for (SysMenu m : all) {
             childrenMap.computeIfAbsent(m.getParentId(), k -> new ArrayList<>()).add(m);
         }
-        List<SysMenu> directKids = childrenMap.get(rootId);
+        List<SysMenu> directKids = childrenMap.get(root.getId());
         if (directKids == null || directKids.isEmpty()) {
             return;
         }
         Set<String> myPerms = safePerms(operator);
         Set<Long> grantedIds = cachedGrantedIds;
+        boolean rootDisabled = Integer.valueOf(0).equals(root.getStatusFlag());
         Set<Long> visited = new HashSet<>();
-        List<SysMenu> stack = new ArrayList<>(directKids);
+        record StackEntry(SysMenu node, boolean ancestorDisabled) {
+        }
+        List<StackEntry> stack = new ArrayList<>();
+        for (SysMenu kid : directKids) {
+            stack.add(new StackEntry(kid, rootDisabled));
+        }
         while (!stack.isEmpty()) {
-            SysMenu child = stack.remove(stack.size() - 1);
+            StackEntry entry = stack.remove(stack.size() - 1);
+            SysMenu child = entry.node();
             if (!visited.add(child.getId())) {
                 continue;
             }
+            boolean effectivelyDisabled = entry.ancestorDisabled() || Integer.valueOf(0).equals(child.getStatusFlag());
             String perm = StringUtils.trimToNull(child.getPermCode());
             if (perm != null) {
                 if (!myPerms.contains(perm)) {
-                    boolean ownDisabledChild = Integer.valueOf(0).equals(child.getStatusFlag());
-                    if (ownDisabledChild && grantedIds == null) {
+                    if (effectivelyDisabled && grantedIds == null) {
                         grantedIds = loadGrantedMenuIds(operator.getUserId());
                     }
-                    if (!ownDisabledChild || !grantedIds.contains(child.getId())) {
+                    if (!effectivelyDisabled || !grantedIds.contains(child.getId())) {
                         throw new BizException("权限不足：该菜单下包含您未拥有的子权限节点 [" + perm + "]，禁止修改状态、可见性或调整层级");
                     }
                 }
@@ -411,7 +423,9 @@ public class SysMenuService {
             }
             List<SysMenu> nextKids = childrenMap.get(child.getId());
             if (nextKids != null) {
-                stack.addAll(nextKids);
+                for (SysMenu next : nextKids) {
+                    stack.add(new StackEntry(next, effectivelyDisabled));
+                }
             }
         }
     }
