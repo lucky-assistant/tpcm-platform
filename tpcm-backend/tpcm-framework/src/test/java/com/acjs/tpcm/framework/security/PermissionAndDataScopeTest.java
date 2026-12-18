@@ -54,6 +54,49 @@ class PermissionAndDataScopeTest {
     }
 
     @Test
+    void loginUserShouldDistinguishGenesisAndCustomSuperAdminStrictly() {
+        LoginUser genesis = new LoginUser();
+        genesis.setUserAccount("admin");
+        genesis.setRoleCodes(Set.of(LoginUser.SUPER_ADMIN_ROLE));
+        assertTrue(genesis.isSuperAdmin());
+        assertTrue(genesis.isBuiltinSuperAdmin());
+        assertFalse(genesis.isCustomSuperAdmin());
+
+        LoginUser customSuper = new LoginUser();
+        customSuper.setUserAccount("ops_super");
+        customSuper.setRoleCodes(Set.of(LoginUser.SUPER_ADMIN_ROLE));
+        assertTrue(customSuper.isSuperAdmin());
+        assertFalse(customSuper.isBuiltinSuperAdmin());
+        assertTrue(customSuper.isCustomSuperAdmin());
+
+        // 账号名为 admin 但未持有 super_admin 角色时不得误判为创世超管
+        LoginUser forgedAdminName = new LoginUser();
+        forgedAdminName.setUserAccount("admin");
+        forgedAdminName.setRoleCodes(Set.of(LoginUser.SYS_ADMIN_ROLE));
+        assertFalse(forgedAdminName.isSuperAdmin());
+        assertFalse(forgedAdminName.isBuiltinSuperAdmin());
+        assertFalse(forgedAdminName.isCustomSuperAdmin());
+
+        // 专职安全授权官判定：内置 sec_admin 或拥有全套授权核心权限的自定义角色均命中；缺任一核心权限的普通管理员不命中
+        LoginUser builtinSec = new LoginUser();
+        builtinSec.setUserAccount("secadmin");
+        builtinSec.setRoleCodes(Set.of(LoginUser.SEC_ADMIN_ROLE));
+        assertTrue(builtinSec.isSecurityGrantAdmin());
+
+        LoginUser customSec = new LoginUser();
+        customSec.setUserAccount("branch_sec");
+        customSec.setRoleCodes(Set.of("branch_sec_admin"));
+        customSec.setPermCodes(LoginUser.SECURITY_GRANT_CORE_PERMS);
+        assertTrue(customSec.isSecurityGrantAdmin());
+
+        LoginUser partialMgr = new LoginUser();
+        partialMgr.setUserAccount("partial_mgr");
+        partialMgr.setRoleCodes(Set.of("ops_manager"));
+        partialMgr.setPermCodes(Set.of("sys:role:view", "sys:role:grant"));
+        assertFalse(partialMgr.isSecurityGrantAdmin());
+    }
+
+    @Test
     void permissionCheckerShouldFailClosedWhenUnauthenticatedOrBlankPerm() {
         PermissionChecker checker = new PermissionChecker();
 

@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.acjs.tpcm.common.exception.BizException;
 import com.acjs.tpcm.common.utils.JsonUtils;
 import com.acjs.tpcm.framework.cache.RedisUtils;
+import com.acjs.tpcm.system.domain.dto.DictItemSaveDTO;
 import com.acjs.tpcm.system.domain.dto.DictTypeSaveDTO;
 import com.acjs.tpcm.system.domain.dto.OperAuditQueryDTO;
 import com.acjs.tpcm.system.domain.dto.SecurityPolicyDTO;
@@ -177,5 +178,48 @@ class SysDictAndConfigServiceTest {
         dto.setDefaultInitPassword("Trust14723中");
         BizException nonAsciiEx = assertThrows(BizException.class, () -> configService.updateSecurityPolicy(dto));
         assertTrue(nonAsciiEx.getMessage().contains("可见 ASCII"));
+    }
+
+    @Test
+    void shouldValidateAndNormalizeDictItemTagStyleAndPreserveNullFieldsOnUpdate() {
+        // 1. 非法标签颜色在参数校验阶段即拒绝，不触发数据库查询或写入
+        DictItemSaveDTO badStyle = new DictItemSaveDTO();
+        badStyle.setDictCode("biz_status");
+        badStyle.setItemLabel("异常颜色");
+        badStyle.setItemValue("ERR");
+        badStyle.setTagStyle("purple");
+        BizException badEx = assertThrows(BizException.class, () -> dictService.saveDictItem(badStyle));
+        assertTrue(badEx.getMessage().contains("标签颜色样式非法"));
+        verify(dictItemMapper, never()).insert(any(SysDictItem.class));
+
+        // 2. 空白颜色默认回落为 primary，大写合法颜色归一化为小写
+        assertEquals("primary", SysDictService.normalizeAndValidateTagStyle("   "));
+        assertEquals("success", SysDictService.normalizeAndValidateTagStyle("  SUCCESS "));
+
+        // 3. 更新字典项时保留未传入的 sortOrder / statusFlag，避免覆盖为 null
+        SysDictItem existing = new SysDictItem();
+        existing.setId(71100L);
+        existing.setDictCode("biz_status");
+        existing.setItemLabel("旧标签");
+        existing.setItemValue("1");
+        existing.setTagStyle("primary");
+        existing.setSortOrder(5);
+        existing.setStatusFlag(1);
+        when(dictItemMapper.selectById(71100L)).thenReturn(existing);
+        when(dictItemMapper.selectCount(any())).thenReturn(0L);
+
+        DictItemSaveDTO updateDto = new DictItemSaveDTO();
+        updateDto.setId(71100L);
+        updateDto.setDictCode("biz_status");
+        updateDto.setItemLabel("已通过");
+        updateDto.setItemValue("1");
+        updateDto.setTagStyle("SUCCESS");
+        updateDto.setSortOrder(null);
+        updateDto.setStatusFlag(null);
+        assertDoesNotThrow(() -> dictService.saveDictItem(updateDto));
+        assertEquals("success", existing.getTagStyle());
+        assertEquals(5, existing.getSortOrder());
+        assertEquals(1, existing.getStatusFlag());
+        verify(dictItemMapper).updateById(existing);
     }
 }

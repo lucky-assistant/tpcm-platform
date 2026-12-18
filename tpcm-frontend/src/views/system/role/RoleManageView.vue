@@ -227,6 +227,45 @@ const dataScopeOptions = [
   { value: 5, label: '仅本人数据权限' }
 ]
 
+/** 根据当前登录人数据权限上限灰置超范围选项，减少误选提交后再被后端拦截 */
+const selectableDataScopeOptions = computed(() => {
+  const isAll = authStore.isDataScopeAll
+  const hasDeptScope = authStore.dataScopeDeptIdSet.size > 0
+  return dataScopeOptions.map((opt) => {
+    let disabled = false
+    if (!isAll) {
+      if (opt.value === 1) {
+        disabled = true
+      } else if (!hasDeptScope && opt.value !== 5) {
+        disabled = true
+      }
+    }
+    return { ...opt, disabled }
+  })
+})
+
+/** 新建角色时默认落在当前操作者确定合法的数据范围档位 */
+function resolveDefaultDataScope(): number {
+  if (authStore.isDataScopeAll) return 1
+  if (authStore.dataScopeDeptIdSet.size > 0) return 4
+  return 5
+}
+
+/** 自定义部门树按操作者数据权限标记不可勾选的越界部门（后端仍做 Fail-Closed 校验） */
+const scopedDeptTree = computed(() => {
+  if (authStore.isDataScopeAll) {
+    return deptTree.value
+  }
+  const allowed = authStore.dataScopeDeptIdSet
+  const markDisabled = (nodes: DeptTreeVO[]): Array<DeptTreeVO & { disabled?: boolean }> =>
+    nodes.map((n) => ({
+      ...n,
+      disabled: !allowed.has(String(n.id)),
+      children: n.children ? markDisabled(n.children) : undefined
+    }))
+  return markDisabled(deptTree.value)
+})
+
 function dataScopeLabel(scope?: number): string {
   return dataScopeOptions.find((o) => o.value === scope)?.label || '全部数据权限'
 }
@@ -269,7 +308,7 @@ async function openCreateRole(): Promise<void> {
   roleForm.id = undefined
   roleForm.roleCode = ''
   roleForm.roleName = ''
-  roleForm.dataScope = 1
+  roleForm.dataScope = resolveDefaultDataScope()
   roleForm.deptIds = []
   roleForm.sortOrder = 10
   roleForm.statusFlag = 1
@@ -602,10 +641,11 @@ onMounted(() => {
         <el-form-item label="数据权限">
           <el-select v-model="roleForm.dataScope" style="width: 100%">
             <el-option
-              v-for="opt in dataScopeOptions"
+              v-for="opt in selectableDataScopeOptions"
               :key="opt.value"
-              :label="opt.label"
+              :label="opt.disabled ? `${opt.label}（超出当前范围）` : opt.label"
               :value="opt.value"
+              :disabled="opt.disabled"
             />
           </el-select>
         </el-form-item>
@@ -613,13 +653,13 @@ onMounted(() => {
           <div class="tpcm-perm-tree-box" style="width: 100%; max-height: 180px">
             <el-tree
               ref="customDeptTreeRef"
-              :data="deptTree"
+              :data="scopedDeptTree"
               node-key="id"
               show-checkbox
               check-strictly
               default-expand-all
               :default-checked-keys="roleForm.deptIds"
-              :props="{ label: 'deptName', children: 'children' }"
+              :props="{ label: 'deptName', children: 'children', disabled: 'disabled' }"
             >
               <template #default="{ data }">
                 <div class="tpcm-tree-node">

@@ -2,6 +2,7 @@ package com.acjs.tpcm.system.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.acjs.tpcm.common.exception.BizException;
+import com.acjs.tpcm.common.utils.StringUtils;
 import com.acjs.tpcm.common.utils.TreeUtils;
 import com.acjs.tpcm.framework.orm.TransactionUtils;
 import com.acjs.tpcm.framework.security.manager.DataScopeHelper;
@@ -21,6 +22,8 @@ import com.acjs.tpcm.system.mapper.SysRoleDeptMapper;
 import com.acjs.tpcm.system.mapper.SysRoleMapper;
 import com.acjs.tpcm.system.mapper.SysRoleMenuMapper;
 import com.acjs.tpcm.system.mapper.SysUserRoleMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -36,14 +39,25 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * RBAC 角色管理、三级菜单权限树授权与行级数据权限聚合服务
+ * RBAC 角色管理、三级菜单权限树授权与行级数据权限聚合服务。
  * <p>
- * 强制执行 Fail-Closed 权限上限约束：非超管操作者只能管理与分配功能权限和数据权限均不超过自身上限的角色；
- * 角色状态、数据范围或菜单授权变更后，均在事务提交后踢出该角色下的在线会话。
+ * 权限分级与防越权不变量（Fail-Closed）：
+ * 1. {@code super_admin} 角色代表系统最高权，受不可变保护：任何管理员均不可修改、停用、删除或篡改其权限；
+ *    仅 L0 创世超管（{@code admin}）可将该角色分配给用户；
+ * 2. L1 自定义超管可维护除 {@code super_admin} 外的全部内置角色与自定义角色，但不可对外分配 {@code super_admin}；
+ * 3. 专职授权官（内置 {@code sec_admin} 角色，或完整授予 {@link LoginUser#SECURITY_GRANT_CORE_PERMS} 的自定义安全员角色）
+ *    可查看全量菜单并为自定义角色分配全部菜单、在自身 {@code dataScope} 上限内分配非超管角色，
+ *    但严禁修改系统内置角色、严禁超出自身 {@code dataScope}、严禁触碰 {@code super_admin} 与超管账号；
+ * 4. 其余所有普通管理员（含 {@code sys_admin}、{@code aud_admin} 与自定义管理员）严格遵循“当前权限上限”原则：
+ *    不可修改系统内置角色，不可创建/编辑/删除/授权/分配功能权限（{@code permCodes}）或数据范围（{@code dataScope}）超出自身上限的角色；
+ * 5. 副作用：角色状态、编码、数据范围或菜单授权变更后，均在事务提交后踢出该角色的在线会话。
  * </p>
  */
 @Service
 public class SysRolePermService {
+
+    private static final Logger log = LoggerFactory.getLogger(SysRolePermService.class);
+    private static final int MAX_TREE_DEPTH = 32;
 
     private final SysRoleMapper roleMapper;
     private final SysMenuMapper menuMapper;
@@ -71,42 +85,64 @@ public class SysRolePermService {
     }
 
     /**
-     * 查询角色列表（非超管自动隐藏超级管理员角色，按排序号与 ID 升序）。
+     * 查询角色管理列表（按操作者权限分层过滤：超管看全部，非超管仅见自身持有角色及权限上限内的角色）。
      */
     public List<SysRole> listAllRoles() {
+        LoginUser operator = SecurityContextUtils.getLoginUser();
+        if (operator == null) {
+            return Collections.emptyList();
+        }
         LambdaQueryWrapper<SysRole> wrapper = new LambdaQueryWrapper<SysRole>()
                 .orderByAsc(SysRole::getSortOrder)
                 .orderByAsc(SysRole::getId);
-        LoginUser operator = SecurityContextUtils.getLoginUser();
-        if (operator != null && !operator.isSuperAdmin()) {
+        if (!operator.isSuperAdmin()) {
             wrapper.ne(SysRole::getRoleCode, LoginUser.SUPER_ADMIN_ROLE);
         }
-        return roleMapper.selectList(wrapper);
+        List<SysRole> candidates = roleMapper.selectList(wrapper);
+        if (operator.isSuperAdmin() || candidates.isEmpty()) {
+            return candidates;
+        }
+        return filterRolesVisibleToNonSuperAdmin(candidates, operator, true);
     }
 
     /**
-     * 查询启用状态的角色列表（用于用户分配角色下拉框；仅内置 admin 可见 super_admin）。
+     * 查询可分配的启用态角色列表（用于用户分配角色下拉框）。
+     * <p>
+     * 契约：
+     * - L0 创世超管可见全部启用角色（含 {@code super_admin}）；
+     * - L1 自定义超管可见除 {@code super_admin} 外的全部启用角色；
+     * - L2 普通管理员仅可见功能权限与数据范围均不超过自身上限的启用角色。
+     * </p>
      */
     public List<SysRole> listEnabledRoles() {
+        LoginUser operator = SecurityContextUtils.getLoginUser();
+        if (operator == null) {
+            return Collections.emptyList();
+        }
         LambdaQueryWrapper<SysRole> wrapper = new LambdaQueryWrapper<SysRole>()
                 .eq(SysRole::getStatusFlag, 1)
-                .orderByAsc(SysRole::getSortOrder);
-        LoginUser operator = SecurityContextUtils.getLoginUser();
-        // 仅系统内置 admin 在用户分配角色下拉框中可见 super_admin，防止常规超管无限裂变新超管
-        if (operator != null && !"admin".equalsIgnoreCase(operator.getUserAccount())) {
+                .orderByAsc(SysRole::getSortOrder)
+                .orderByAsc(SysRole::getId);
+        if (!operator.isBuiltinSuperAdmin()) {
             wrapper.ne(SysRole::getRoleCode, LoginUser.SUPER_ADMIN_ROLE);
         }
-        return roleMapper.selectList(wrapper);
+        List<SysRole> candidates = roleMapper.selectList(wrapper);
+        if (operator.isSuperAdmin() || candidates.isEmpty()) {
+            return candidates;
+        }
+        return filterRolesVisibleToNonSuperAdmin(candidates, operator, false);
     }
 
     /**
-     * 查询指定角色绑定的自定义数据权限部门 ID 列表。
+     * 查询指定角色绑定的自定义数据权限部门 ID 列表（供角色编辑弹窗回显，校验读取权限防 IDOR）。
      */
     public List<Long> listDeptIdsByRoleId(Long roleId) {
-        return roleDeptMapper.selectList(new LambdaQueryWrapper<SysRoleDept>().eq(SysRoleDept::getRoleId, roleId))
-                .stream()
-                .map(SysRoleDept::getDeptId)
-                .toList();
+        SysRole role = roleMapper.selectById(roleId);
+        if (role == null) {
+            return Collections.emptyList();
+        }
+        assertRoleReadableByOperator(role, requireOperator());
+        return loadDeptIdsByRoleId(roleId);
     }
 
     /**
@@ -139,32 +175,30 @@ public class SysRolePermService {
     /**
      * 新增或更新角色基础信息与数据权限范围。
      * <p>
-     * 业务与安全规则：
-     * 1. 未删除角色内 {@code role_code}（小写）与 {@code role_name}（忽略大小写）均不可重复；
-     * 2. 内置角色禁止修改编码；超级管理员角色禁止修改编码、停用或缩小数据权限范围；
-     * 3. 副作用：角色状态、编码或数据范围变更时，在事务提交后踢出绑定该角色的在线用户。
+     * 流程按“校验 -> 前置权限与唯一性检查 -> 核心写入 -> 关联表与会话失效后置动作”组织。
      * </p>
      */
     @Transactional(rollbackFor = Exception.class)
     public void saveRole(RoleSaveDTO dto) {
-        // 一、参数归一化与权限上限校验
+        // 一、参数归一化与格式校验
         String code = dto.getRoleCode().trim().toLowerCase(Locale.ROOT);
         String roleName = dto.getRoleName().trim();
         int dataScope = validateDataScope(dto.getDataScope());
         Set<Long> customDeptIds = resolveAndValidateCustomDepts(dataScope, dto.getDeptIds());
 
+        // 二、前置条件：操作者身份、数据范围上限与编码/名称唯一性检查
         LoginUser operator = requireOperator();
         assertRoleDataScopeAssignable(dataScope, customDeptIds, operator);
 
         SysRole existingByCode = findByRoleCode(code);
         assertRoleNameUnique(roleName, dto.getId());
 
-        // 二、核心写入（新增 / 更新分离）
+        // 三、核心写入（新增 / 更新分离）
         SaveRoleOutcome outcome = (dto.getId() == null)
                 ? createRole(dto, code, roleName, dataScope, existingByCode)
                 : updateRole(dto, code, roleName, dataScope, existingByCode, operator);
 
-        // 三、维护自定义数据权限部门与提交后副作用
+        // 四、后置动作：同步自定义部门关联并在事务提交后踢出受影响在线会话
         replaceRoleDepts(outcome.roleId(), outcome.effectiveDataScope(), customDeptIds);
         if (outcome.kickReason() != null) {
             kickUsersOfRoleAfterCommit(outcome.roleId(), outcome.kickReason());
@@ -172,19 +206,17 @@ public class SysRolePermService {
     }
 
     /**
-     * 逻辑删除自定义角色并清理其菜单与自定义部门关联。
-     * <p>
-     * 约束：系统内置角色（{@code builtinFlag=1} 或 {@code super_admin}）禁止删除；仍绑定用户的角色禁止删除。
-     * </p>
+     * 逻辑删除自定义角色并清理其菜单与自定义部门关联（目标不存在时幂等返回）。
      */
     @Transactional(rollbackFor = Exception.class)
     public void deleteRole(Long roleId) {
+        // 一、加载目标（幂等兜底）
         SysRole role = roleMapper.selectById(roleId);
         if (role == null) {
             return;
         }
-        if (LoginUser.SUPER_ADMIN_ROLE.equalsIgnoreCase(role.getRoleCode())
-                || (role.getBuiltinFlag() != null && role.getBuiltinFlag() == 1)) {
+        // 二、前置条件：内置角色保护、操作者权限上限、无绑定用户约束
+        if (isSuperAdminRole(role) || isBuiltinRole(role)) {
             throw new BizException("系统内置角色 [" + role.getRoleName() + "] 不允许删除");
         }
         assertRoleWithinOperatorAuthority(role, requireOperator());
@@ -194,67 +226,54 @@ public class SysRolePermService {
             throw new BizException("该角色下仍绑定有 " + boundUsers + " 名用户，请先解除绑定后再删除");
         }
 
+        // 三、核心写入：逻辑删除主表并清理子表
         roleMapper.deleteById(roleId);
         roleMenuMapper.delete(new LambdaQueryWrapper<SysRoleMenu>().eq(SysRoleMenu::getRoleId, roleId));
         roleDeptMapper.delete(new LambdaQueryWrapper<SysRoleDept>().eq(SysRoleDept::getRoleId, roleId));
     }
 
     /**
-     * 查询当前操作者可见的三级菜单权限树（供角色授权页勾选；非超管仅展示自身已拥有的权限子树）。
+     * 查询当前操作者可见的三级菜单权限树（供角色授权页勾选）。
+     * <p>
+     * 权限收敛：
+     * - 超管（L0/L1）与专职安全授权官（{@code sec_admin}）可见全量启用菜单，便于统一编排自定义角色；
+     * - 其余普通管理员仅可见自身当前已拥有的权限子树及其祖先目录，从展示层与接口层双端杜绝越权授出高权菜单。
+     * </p>
      */
     public List<PermTreeVO> listFullPermTree() {
-        List<SysMenu> all = filterWithEnabledAncestors(menuMapper.selectList(new LambdaQueryWrapper<SysMenu>()
+        LoginUser operator = SecurityContextUtils.getLoginUser();
+        if (operator == null) {
+            return Collections.emptyList();
+        }
+        List<SysMenu> all = SysMenuService.filterWithEnabledAncestors(menuMapper.selectList(new LambdaQueryWrapper<SysMenu>()
                 .eq(SysMenu::getStatusFlag, 1)
                 .orderByAsc(SysMenu::getSortOrder)
                 .orderByAsc(SysMenu::getId)));
-
-        LoginUser operator = SecurityContextUtils.getLoginUser();
-        if (operator != null && !operator.isSuperAdmin()) {
-            if (operator.isOnlySecAdmin()) {
-                // 安全保密管理员可为自定义角色分配除安全审计中心外的常规系统/业务权限
-                all = all.stream().filter(m -> !isAuditOnlyMenu(m)).toList();
-            } else {
-                Set<Long> ownMenuIds = loadOperatorGrantedMenuIds(operator.getUserId());
-                Map<Long, SysMenu> menuById = all.stream()
-                        .collect(Collectors.toMap(SysMenu::getId, m -> m, (a, b) -> a));
-                Set<Long> visibleIds = new HashSet<>(ownMenuIds);
-                // 补齐已拥有权限节点的祖先目录/菜单，保证树形展示不断链
-                for (Long id : ownMenuIds) {
-                    SysMenu cur = menuById.get(id);
-                    int guard = 0;
-                    while (cur != null && cur.getParentId() != null && cur.getParentId() != 0L && guard++ < 32) {
-                        visibleIds.add(cur.getParentId());
-                        cur = menuById.get(cur.getParentId());
-                    }
-                }
-                all = all.stream().filter(m -> visibleIds.contains(m.getId())).toList();
-            }
+        if (all.isEmpty()) {
+            return Collections.emptyList();
         }
 
-        List<PermTreeVO> voList = all.stream().map(item -> {
-            PermTreeVO vo = new PermTreeVO();
-            vo.setId(item.getId());
-            vo.setParentId(item.getParentId());
-            vo.setPermName(item.getMenuName());
-            vo.setPermType(item.getMenuType());
-            vo.setPermCode(item.getPermCode());
-            vo.setRoutePath(item.getRoutePath());
-            vo.setIconName(item.getIconName());
-            vo.setSortOrder(item.getSortOrder());
-            return vo;
-        }).toList();
+        if (!operator.isSuperAdmin() && !operator.isSecurityGrantAdmin()) {
+            Set<Long> visibleIds = resolveOperatorVisibleMenuIds(all, operator);
+            all = all.stream().filter(m -> visibleIds.contains(m.getId())).toList();
+        }
 
+        List<PermTreeVO> voList = all.stream().map(this::toPermTreeVO).toList();
         return TreeUtils.buildTree(voList, 0L, PermTreeVO::getId, PermTreeVO::getParentId, PermTreeVO::setChildren);
     }
 
     /**
-     * 查询指定角色当前已授权的菜单与按钮 ID 集合（超管默认返回全量有效启用节点）。
+     * 查询指定角色当前已授权的菜单与按钮 ID 集合（超管角色默认返回全量有效启用节点；非超管不可探测高权角色）。
      */
     public List<Long> listPermIdsByRoleId(Long roleId) {
         SysRole role = roleMapper.selectById(roleId);
-        if (role != null && LoginUser.SUPER_ADMIN_ROLE.equalsIgnoreCase(role.getRoleCode())) {
-            return filterWithEnabledAncestors(
-                    menuMapper.selectList(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getStatusFlag, 1)))
+        if (role == null) {
+            return Collections.emptyList();
+        }
+        assertRoleReadableByOperator(role, requireOperator());
+        if (isSuperAdminRole(role)) {
+            return SysMenuService.filterWithEnabledAncestors(
+                            menuMapper.selectList(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getStatusFlag, 1)))
                     .stream().map(SysMenu::getId).toList();
         }
         return roleMenuMapper.selectList(new LambdaQueryWrapper<SysRoleMenu>().eq(SysRoleMenu::getRoleId, roleId))
@@ -264,21 +283,25 @@ public class SysRolePermService {
     /**
      * 为角色分配功能菜单与按钮权限，并在事务提交后踢出该角色的在线会话。
      * <p>
-     * 约束：超级管理员不可手动修改权限；非超管禁止授予自身未拥有的权限标识。
+     * 安全不变量：
+     * 1. {@code super_admin} 不可手动改权；内置角色仅超管可改权；
+     * 2. 非超管仅可授予自身当前已拥有的权限标识与菜单节点，禁止为角色赋予高于自身的功能权限。
      * </p>
      */
     @Transactional(rollbackFor = Exception.class)
     public void grantRolePerms(RoleGrantPermDTO dto) {
+        // 一、前置条件：角色存在性、不可变超管拦截、操作者权限上限
         SysRole role = roleMapper.selectById(dto.getRoleId());
         if (role == null) {
             throw new BizException("目标角色不存在");
         }
-        if (LoginUser.SUPER_ADMIN_ROLE.equalsIgnoreCase(role.getRoleCode())) {
+        if (isSuperAdminRole(role)) {
             throw new BizException("超级管理员默认拥有全站全部权限，无需手动修改");
         }
         LoginUser operator = requireOperator();
         assertRoleWithinOperatorAuthority(role, operator);
 
+        // 二、校验目标菜单资源均存在且未超出操作者自身功能权限集合
         Set<Long> distinctIds = dto.getPermIds() == null
                 ? Collections.emptySet()
                 : dto.getPermIds().stream().filter(Objects::nonNull).collect(Collectors.toSet());
@@ -288,30 +311,19 @@ public class SysRolePermService {
             if (targetMenus.size() != distinctIds.size()) {
                 throw new BizException("所选权限中存在无效或已删除的菜单资源");
             }
-            if (!operator.isSuperAdmin()) {
-                if (operator.isOnlySecAdmin()) {
-                    for (SysMenu m : targetMenus) {
-                        if (isAuditOnlyMenu(m)) {
-                            throw new BizException("依据三员分立原则，安全保密管理员不允许向自定义角色授予安全审计权限 [" + m.getPermCode() + "]");
-                        }
-                    }
-                } else {
-                    Set<String> myPerms = operator.getPermCodes() == null ? Collections.emptySet() : operator.getPermCodes();
-                    for (SysMenu m : targetMenus) {
-                        if (m.getPermCode() != null && !m.getPermCode().isBlank() && !myPerms.contains(m.getPermCode())) {
-                            throw new BizException("权限不足：禁止向角色授予您自身未拥有的权限 [" + m.getPermCode() + "]");
-                        }
-                    }
-                }
+            if (!operator.isSuperAdmin() && !operator.isSecurityGrantAdmin()) {
+                assertMenusOwnedByOperator(targetMenus, operator, role.getRoleName(), true);
             }
         }
 
+        // 三、核心写入：替换角色菜单关联
         roleMenuMapper.delete(new LambdaQueryWrapper<SysRoleMenu>().eq(SysRoleMenu::getRoleId, dto.getRoleId()));
         LocalDateTime now = LocalDateTime.now();
         for (Long menuId : distinctIds) {
             roleMenuMapper.insert(new SysRoleMenu(dto.getRoleId(), menuId, now));
         }
 
+        // 四、后置动作：事务提交后强制踢出绑定该角色的在线会话，使新权限立即可见且旧权限立即失效
         kickUsersOfRoleAfterCommit(dto.getRoleId(),
                 "您所属的角色 [" + role.getRoleName() + "] 权限已变更，请重新登录加载最新权限");
     }
@@ -334,7 +346,7 @@ public class SysRolePermService {
         List<SysUserRole> userRoles = userRoleMapper.selectList(
                 new LambdaQueryWrapper<SysUserRole>().eq(SysUserRole::getUserId, userId));
         if (userRoles.isEmpty()) {
-            return new UserRolePermBundle(Collections.emptySet(), Collections.emptySet(), false, true, Collections.emptySet());
+            return emptySelfOnlyBundle();
         }
 
         Set<Long> roleIds = userRoles.stream().map(SysUserRole::getRoleId).collect(Collectors.toSet());
@@ -342,7 +354,7 @@ public class SysRolePermService {
                 .in(SysRole::getId, roleIds)
                 .eq(SysRole::getStatusFlag, 1));
         if (activeRoles.isEmpty()) {
-            return new UserRolePermBundle(Collections.emptySet(), Collections.emptySet(), false, true, Collections.emptySet());
+            return emptySelfOnlyBundle();
         }
 
         Set<String> roleCodes = activeRoles.stream().map(SysRole::getRoleCode).collect(Collectors.toSet());
@@ -351,33 +363,221 @@ public class SysRolePermService {
                     roleCodes, Set.of(LoginUser.ALL_PERMISSION_WILDCARD), true, false, Collections.emptySet());
         }
 
-        // 1. 聚合功能菜单与按钮权限码（校验整条祖先菜单链路均为启用态，防止父目录停用后子按钮权限泄漏）
+        Set<String> permCodes = aggregateMenuPermCodes(activeRoles);
+        DataScopeUnion scopeUnion = aggregateDataScope(activeRoles, userDeptId);
+        return new UserRolePermBundle(
+                roleCodes, permCodes, scopeUnion.all(), scopeUnion.selfOnly(), scopeUnion.deptIds());
+    }
+
+    /**
+     * 角色定义维护权限上限校验（Fail-Closed）：
+     * 1. {@code super_admin} 角色任何管理员均不可修改；
+     * 2. 其余系统内置角色（{@code builtinFlag=1}）仅超级管理员可调整，防止非超管修改内置角色自我提权；
+     * 3. 自定义角色须满足数据范围与功能权限均不超过操作者自身当前上限。
+     */
+    public void assertRoleWithinOperatorAuthority(SysRole role, LoginUser operator) {
+        if (operator == null) {
+            throw new BizException("当前未登录");
+        }
+        if (role == null) {
+            return;
+        }
+        if (isSuperAdminRole(role)) {
+            throw new BizException("系统内置超级管理员角色受最高保护，不允许修改");
+        }
+        if (operator.isSuperAdmin()) {
+            return;
+        }
+        if (isBuiltinRole(role)) {
+            throw new BizException("权限不足：非超级管理员不允许修改系统内置角色 [" + role.getRoleName() + "]");
+        }
+        assertRoleScopeAndPermsWithinOperator(role, operator);
+    }
+
+    /**
+     * 用户分配角色及操作目标用户时的角色权限上限校验（Fail-Closed）：
+     * 1. {@code super_admin} 角色仅 L0 创世超管（{@code admin}）可分配与管理；
+     * 2. L0 与 L1 超级管理员可分配或管理除 {@code super_admin} 外的全部角色；
+     * 3. L2 普通管理员（含三员与自定义管理员）仅可分配或管理功能权限与数据范围均不超过自身当前上限的角色，
+     *    严禁向他人授予自身未拥有的权限或操纵更高权限账号。
+     */
+    public void assertRoleAssignableToUser(SysRole role, LoginUser operator) {
+        if (operator == null) {
+            throw new BizException("当前未登录");
+        }
+        if (role == null) {
+            return;
+        }
+        if (isSuperAdminRole(role)) {
+            if (!operator.isBuiltinSuperAdmin()) {
+                log.warn("拦截非创世超管尝试分配/操作 super_admin 角色: operator={}", operator.getUserAccount());
+                throw new BizException("权限不足：仅内置创世超级管理员允许分配或操作超级管理员角色");
+            }
+            return;
+        }
+        if (operator.isSuperAdmin()) {
+            return;
+        }
+        assertRoleScopeAndPermsWithinOperator(role, operator);
+    }
+
+    private void assertRoleReadableByOperator(SysRole role, LoginUser operator) {
+        if (operator.isSuperAdmin()) {
+            return;
+        }
+        if (isSuperAdminRole(role)) {
+            throw new BizException("权限不足：无权查看超级管理员角色配置");
+        }
+        Set<String> ownRoleCodes = operator.getRoleCodes() == null ? Collections.emptySet() : operator.getRoleCodes();
+        if (role.getRoleCode() != null && ownRoleCodes.contains(role.getRoleCode())) {
+            return;
+        }
+        assertRoleScopeAndPermsWithinOperator(role, operator);
+    }
+
+    private void assertRoleScopeAndPermsWithinOperator(SysRole role, LoginUser operator) {
+        // 一、所有非超管（包括专职授权官 sec_admin）均严格受限于自身数据权限范围，防止横向或全量数据范围扩张
+        int scope = safeReadDataScope(role.getDataScope());
+        Set<Long> customDeptIds = scope == DataScopeHelper.SCOPE_CUSTOM_DEPT
+                ? new HashSet<>(loadDeptIdsByRoleId(role.getId()))
+                : Collections.emptySet();
+        assertRoleDataScopeAssignable(scope, customDeptIds, operator);
+
+        // 二、专职授权官可操作/分配数据范围合法的非超管角色；其余普通管理员须进一步满足功能权限子集约束
+        if (operator.isSecurityGrantAdmin()) {
+            return;
+        }
+        List<SysRoleMenu> boundMenus = roleMenuMapper.selectList(
+                new LambdaQueryWrapper<SysRoleMenu>().eq(SysRoleMenu::getRoleId, role.getId()));
+        if (boundMenus.isEmpty()) {
+            return;
+        }
+        Set<Long> menuIds = boundMenus.stream().map(SysRoleMenu::getMenuId).collect(Collectors.toSet());
+        List<SysMenu> menus = menuMapper.selectList(new LambdaQueryWrapper<SysMenu>().in(SysMenu::getId, menuIds));
+        assertMenusOwnedByOperator(menus, operator, role.getRoleName(), false);
+    }
+
+    /**
+     * 校验非超管操作者对一组菜单资源的完全所有权：
+     * - 声明了 permCode 的节点必须命中操作者当前会话的 {@code permCodes}；
+     * - 未声明 permCode 的页面/按钮节点必须落在操作者当前有效角色已授权的菜单 ID 集合中；
+     * - 无 permCode 的纯目录节点（menuType=1）在作为已拥有子节点的祖先链路时允许放行，避免前端树自动勾选父目录失败。
+     */
+    private void assertMenusOwnedByOperator(
+            List<SysMenu> menus, LoginUser operator, String roleName, boolean isGrantAction) {
+        Set<String> myPerms = operator.getPermCodes() == null ? Collections.emptySet() : operator.getPermCodes();
+        Set<Long> ownMenuIds = null;
+        Set<Long> parentIdsOfChecked = null;
+        for (SysMenu m : menus) {
+            String permCode = StringUtils.trimToNull(m.getPermCode());
+            if (permCode != null) {
+                if (!myPerms.contains(permCode)) {
+                    log.warn("拦截非超管功能权限越权: operator={}, role={}, permCode={}",
+                            operator.getUserAccount(), roleName, permCode);
+                    String msg = isGrantAction
+                            ? "权限不足：禁止向角色授予您自身未拥有的权限 [" + permCode + "]"
+                            : "权限不足：角色 [" + roleName + "] 包含您未拥有的功能权限 [" + permCode + "]";
+                    throw new BizException(msg);
+                }
+                continue;
+            }
+            if (ownMenuIds == null) {
+                ownMenuIds = loadOperatorGrantedMenuIds(operator.getUserId());
+            }
+            if (ownMenuIds.contains(m.getId())) {
+                continue;
+            }
+            if (Integer.valueOf(1).equals(m.getMenuType())) {
+                if (parentIdsOfChecked == null) {
+                    parentIdsOfChecked = menus.stream()
+                            .map(SysMenu::getParentId)
+                            .filter(Objects::nonNull)
+                            .collect(Collectors.toSet());
+                }
+                if (parentIdsOfChecked.contains(m.getId())) {
+                    continue;
+                }
+            }
+            String msg = isGrantAction
+                    ? "权限不足：禁止向角色授予您自身未获授权的菜单资源 [" + m.getMenuName() + "]"
+                    : "权限不足：角色 [" + roleName + "] 包含您未获授权的菜单资源 [" + m.getMenuName() + "]";
+            throw new BizException(msg);
+        }
+    }
+
+    private List<SysRole> filterRolesVisibleToNonSuperAdmin(
+            List<SysRole> candidates, LoginUser operator, boolean includeOwnHeldRoles) {
+        Set<String> ownRoleCodes = operator.getRoleCodes() == null ? Collections.emptySet() : operator.getRoleCodes();
+        return candidates.stream()
+                .filter(role -> {
+                    if (includeOwnHeldRoles && role.getRoleCode() != null && ownRoleCodes.contains(role.getRoleCode())) {
+                        return true;
+                    }
+                    try {
+                        assertRoleScopeAndPermsWithinOperator(role, operator);
+                        return true;
+                    } catch (BizException ex) {
+                        return false;
+                    }
+                })
+                .toList();
+    }
+
+    private Set<Long> resolveOperatorVisibleMenuIds(List<SysMenu> enabledMenus, LoginUser operator) {
+        Set<String> myPerms = operator.getPermCodes() == null ? Collections.emptySet() : operator.getPermCodes();
+        Set<Long> ownMenuIds = loadOperatorGrantedMenuIds(operator.getUserId());
+        Map<Long, SysMenu> menuById = new HashMap<>(enabledMenus.size());
+        Set<Long> ownedIds = new HashSet<>();
+        for (SysMenu m : enabledMenus) {
+            menuById.put(m.getId(), m);
+            String permCode = StringUtils.trimToNull(m.getPermCode());
+            if ((permCode != null && myPerms.contains(permCode)) || ownMenuIds.contains(m.getId())) {
+                ownedIds.add(m.getId());
+            }
+        }
+        Set<Long> visibleIds = new HashSet<>(ownedIds);
+        // 补齐已拥有权限节点的祖先目录/菜单，保证树形展示不断链
+        for (Long id : ownedIds) {
+            SysMenu cur = menuById.get(id);
+            int guard = 0;
+            while (cur != null && cur.getParentId() != null && cur.getParentId() != 0L && guard++ < MAX_TREE_DEPTH) {
+                visibleIds.add(cur.getParentId());
+                cur = menuById.get(cur.getParentId());
+            }
+        }
+        return visibleIds;
+    }
+
+    private Set<String> aggregateMenuPermCodes(List<SysRole> activeRoles) {
         Set<Long> activeRoleIds = activeRoles.stream().map(SysRole::getId).collect(Collectors.toSet());
         List<SysRoleMenu> roleMenus = roleMenuMapper.selectList(
                 new LambdaQueryWrapper<SysRoleMenu>().in(SysRoleMenu::getRoleId, activeRoleIds));
-        Set<String> permCodes = Collections.emptySet();
-        if (!roleMenus.isEmpty()) {
-            Set<Long> menuIds = roleMenus.stream().map(SysRoleMenu::getMenuId).collect(Collectors.toSet());
-            List<SysMenu> allEnabledMenus = filterWithEnabledAncestors(
-                    menuMapper.selectList(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getStatusFlag, 1)));
-            permCodes = allEnabledMenus.stream()
-                    .filter(m -> menuIds.contains(m.getId()))
-                    .map(SysMenu::getPermCode)
-                    .filter(c -> c != null && !c.isBlank())
-                    .collect(Collectors.toSet());
+        if (roleMenus.isEmpty()) {
+            return Collections.emptySet();
         }
+        Set<Long> menuIds = roleMenus.stream().map(SysRoleMenu::getMenuId).collect(Collectors.toSet());
+        // 校验整条祖先菜单链路均为启用态，防止父目录停用后子按钮权限泄漏
+        List<SysMenu> allEnabledMenus = SysMenuService.filterWithEnabledAncestors(
+                menuMapper.selectList(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getStatusFlag, 1)));
+        return allEnabledMenus.stream()
+                .filter(m -> menuIds.contains(m.getId()))
+                .map(SysMenu::getPermCode)
+                .filter(c -> c != null && !c.isBlank())
+                .collect(Collectors.toSet());
+    }
 
-        // 2. 聚合多角色行级数据权限并集（库内异常值按最小权限原则降级为仅本人数据）
-        boolean dataScopeAll = false;
+    private record DataScopeUnion(boolean all, boolean selfOnly, Set<Long> deptIds) {
+    }
+
+    private DataScopeUnion aggregateDataScope(List<SysRole> activeRoles, Long userDeptId) {
         boolean dataScopeSelfOnly = false;
         Set<Long> allowedDeptIds = new HashSet<>();
         for (SysRole r : activeRoles) {
             int scope = safeReadDataScope(r.getDataScope());
             if (scope == DataScopeHelper.SCOPE_ALL) {
-                dataScopeAll = true;
-                break;
+                return new DataScopeUnion(true, false, Collections.emptySet());
             } else if (scope == DataScopeHelper.SCOPE_CUSTOM_DEPT) {
-                allowedDeptIds.addAll(listDeptIdsByRoleId(r.getId()));
+                allowedDeptIds.addAll(loadDeptIdsByRoleId(r.getId()));
             } else if (scope == DataScopeHelper.SCOPE_DEPT_AND_CHILD) {
                 if (userDeptId != null) {
                     allowedDeptIds.addAll(deptService.listDeptAndDescendantIds(userDeptId));
@@ -390,96 +590,10 @@ public class SysRolePermService {
                 dataScopeSelfOnly = true;
             }
         }
-        if (dataScopeAll) {
-            return new UserRolePermBundle(roleCodes, permCodes, true, false, Collections.emptySet());
-        }
         if (allowedDeptIds.isEmpty()) {
             dataScopeSelfOnly = true;
         }
-        return new UserRolePermBundle(roleCodes, permCodes, false, dataScopeSelfOnly, allowedDeptIds);
-    }
-
-    /**
-     * 角色定义维护权限上限校验（Fail-Closed）：
-     * 1. 内置角色（{@code builtinFlag=1} 或 {@code super_admin}）的菜单与属性仅超级管理员可调整，防止非超管修改内置角色自我提权；
-     * 2. 自定义角色须满足数据范围与功能权限均不超过操作者自身上限（{@code sec_admin} 不可操作含审计权限的自定义角色）。
-     */
-    public void assertRoleWithinOperatorAuthority(SysRole role, LoginUser operator) {
-        if (operator == null) {
-            throw new BizException("当前未登录");
-        }
-        if (operator.isSuperAdmin() || role == null) {
-            return;
-        }
-        if (LoginUser.SUPER_ADMIN_ROLE.equalsIgnoreCase(role.getRoleCode())
-                || Integer.valueOf(1).equals(role.getBuiltinFlag())) {
-            throw new BizException("权限不足：非超级管理员不允许修改系统内置角色 [" + role.getRoleName() + "]");
-        }
-        assertCustomRoleScopeAndPermsWithinOperator(role, operator, true);
-    }
-
-    /**
-     * 用户分配角色及目标用户管理的权限上限校验（Fail-Closed）：
-     * 1. {@code super_admin} 角色仅系统内置 {@code admin} 可分配与管理；
-     * 2. 其余内置三员角色与自定义角色均统一按权限上限放行：超级管理员与安全保密管理员（{@code sec_admin}）可分配所有非超管角色，
-     *    其余自定义管理员仅可分配功能权限与数据范围均不超过自身上限的角色。
-     */
-    public void assertRoleAssignableToUser(SysRole role, LoginUser operator) {
-        if (operator == null) {
-            throw new BizException("当前未登录");
-        }
-        if (role == null) {
-            return;
-        }
-        if (LoginUser.SUPER_ADMIN_ROLE.equalsIgnoreCase(role.getRoleCode())) {
-            if (!"admin".equalsIgnoreCase(operator.getUserAccount())) {
-                throw new BizException("权限不足：仅系统内置超级管理员允许分配超级管理员角色");
-            }
-            return;
-        }
-        if (operator.isSuperAdmin() || operator.isOnlySecAdmin()) {
-            return;
-        }
-        assertCustomRoleScopeAndPermsWithinOperator(role, operator, false);
-    }
-
-    private void assertCustomRoleScopeAndPermsWithinOperator(SysRole role, LoginUser operator, boolean blockAuditForSecAdmin) {
-        int scope = safeReadDataScope(role.getDataScope());
-        Set<Long> customDeptIds = scope == DataScopeHelper.SCOPE_CUSTOM_DEPT
-                ? new HashSet<>(listDeptIdsByRoleId(role.getId()))
-                : Collections.emptySet();
-        assertRoleDataScopeAssignable(scope, customDeptIds, operator);
-
-        // 纵向功能权限上限校验：安全保密管理员管理自定义角色时禁止含审计菜单；其余非超管须满足权限子集
-        List<SysRoleMenu> boundMenus = roleMenuMapper.selectList(
-                new LambdaQueryWrapper<SysRoleMenu>().eq(SysRoleMenu::getRoleId, role.getId()));
-        if (!boundMenus.isEmpty()) {
-            Set<Long> menuIds = boundMenus.stream().map(SysRoleMenu::getMenuId).collect(Collectors.toSet());
-            List<SysMenu> menus = menuMapper.selectList(new LambdaQueryWrapper<SysMenu>().in(SysMenu::getId, menuIds));
-            if (blockAuditForSecAdmin && operator.isOnlySecAdmin()) {
-                for (SysMenu m : menus) {
-                    if (isAuditOnlyMenu(m)) {
-                        throw new BizException("依据三员分立原则，安全保密管理员不允许操作含安全审计权限的角色 [" + role.getRoleName() + "]");
-                    }
-                }
-            } else {
-                Set<String> myPerms = operator.getPermCodes() == null ? Collections.emptySet() : operator.getPermCodes();
-                for (SysMenu m : menus) {
-                    String permCode = m.getPermCode();
-                    if (permCode != null && !permCode.isBlank() && !myPerms.contains(permCode)) {
-                        throw new BizException("权限不足：角色 [" + role.getRoleName() + "] 包含您未拥有的功能权限 [" + permCode + "]");
-                    }
-                }
-            }
-        }
-    }
-
-    private static boolean isAuditOnlyMenu(SysMenu menu) {
-        if (menu == null || menu.getPermCode() == null) {
-            return false;
-        }
-        String code = menu.getPermCode().trim().toLowerCase(Locale.ROOT);
-        return "sys:dir:audit".equals(code) || code.startsWith("sys:audit:");
+        return new DataScopeUnion(false, dataScopeSelfOnly, allowedDeptIds);
     }
 
     private record SaveRoleOutcome(Long roleId, int effectiveDataScope, String kickReason) {
@@ -502,6 +616,9 @@ public class SysRolePermService {
     }
 
     private SaveRoleOutcome createRole(RoleSaveDTO dto, String code, String roleName, int dataScope, SysRole existingByCode) {
+        if (LoginUser.SUPER_ADMIN_ROLE.equalsIgnoreCase(code)) {
+            throw new BizException("角色编码 [" + code + "] 为系统保留编码，不允许创建");
+        }
         if (existingByCode != null) {
             throw new BizException("角色编码 [" + code + "] 已存在，请勿重复添加");
         }
@@ -512,7 +629,7 @@ public class SysRolePermService {
         entity.setSortOrder(dto.getSortOrder() == null ? 10 : dto.getSortOrder());
         entity.setStatusFlag(dto.getStatusFlag() == null ? 1 : dto.getStatusFlag());
         entity.setBuiltinFlag(0);
-        entity.setRemarkText(dto.getRemarkText());
+        entity.setRemarkText(StringUtils.trimToNull(dto.getRemarkText()));
         entity.setDeletedId(0L);
         roleMapper.insert(entity);
         return new SaveRoleOutcome(entity.getId(), dataScope, null);
@@ -529,11 +646,14 @@ public class SysRolePermService {
         if (current == null) {
             throw new BizException("角色不存在");
         }
+        if (isSuperAdminRole(current)) {
+            throw new BizException("系统内置超级管理员角色受最高保护，不允许修改");
+        }
         if (existingByCode != null && !existingByCode.getId().equals(current.getId())) {
             throw new BizException("角色编码 [" + code + "] 已被其他角色占用");
         }
         assertRoleWithinOperatorAuthority(current, operator);
-        if (current.getBuiltinFlag() != null && current.getBuiltinFlag() == 1) {
+        if (isBuiltinRole(current)) {
             if (!current.getRoleCode().equalsIgnoreCase(code)) {
                 throw new BizException("系统内置角色编码不允许修改");
             }
@@ -541,27 +661,19 @@ public class SysRolePermService {
                 throw new BizException("系统内置角色 [" + current.getRoleName() + "] 不允许停用");
             }
         }
-        int effectiveScope = requestedDataScope;
-        if (LoginUser.SUPER_ADMIN_ROLE.equalsIgnoreCase(current.getRoleCode())) {
-            if (!LoginUser.SUPER_ADMIN_ROLE.equalsIgnoreCase(code)
-                    || (dto.getStatusFlag() != null && !Integer.valueOf(1).equals(dto.getStatusFlag()))) {
-                throw new BizException("系统内置超级管理员角色不可修改编码或停用");
-            }
-            effectiveScope = DataScopeHelper.SCOPE_ALL;
-        }
 
         Integer targetStatus = dto.getStatusFlag() == null ? current.getStatusFlag() : dto.getStatusFlag();
         boolean statusChanged = !Objects.equals(current.getStatusFlag(), targetStatus);
         boolean codeChanged = !Objects.equals(current.getRoleCode(), code);
-        boolean scopeChanged = !Objects.equals(current.getDataScope(), effectiveScope)
-                || effectiveScope == DataScopeHelper.SCOPE_CUSTOM_DEPT;
+        boolean scopeChanged = !Objects.equals(current.getDataScope(), requestedDataScope)
+                || requestedDataScope == DataScopeHelper.SCOPE_CUSTOM_DEPT;
 
         current.setRoleCode(code);
         current.setRoleName(roleName);
-        current.setDataScope(effectiveScope);
-        current.setSortOrder(dto.getSortOrder());
+        current.setDataScope(requestedDataScope);
+        current.setSortOrder(dto.getSortOrder() == null ? current.getSortOrder() : dto.getSortOrder());
         current.setStatusFlag(targetStatus);
-        current.setRemarkText(dto.getRemarkText());
+        current.setRemarkText(StringUtils.trimToNull(dto.getRemarkText()));
         roleMapper.updateById(current);
 
         String kickReason = null;
@@ -572,7 +684,7 @@ public class SysRolePermService {
         } else if (codeChanged || scopeChanged) {
             kickReason = "您所属的角色 [" + current.getRoleName() + "] 权限配置已调整，请重新登录生效";
         }
-        return new SaveRoleOutcome(current.getId(), effectiveScope, kickReason);
+        return new SaveRoleOutcome(current.getId(), requestedDataScope, kickReason);
     }
 
     private void replaceRoleDepts(Long roleId, int dataScope, Set<Long> customDeptIds) {
@@ -598,6 +710,13 @@ public class SysRolePermService {
                 throw new BizException("角色名称 [" + roleName + "] 已存在，请使用其他名称");
             }
         }
+    }
+
+    private List<Long> loadDeptIdsByRoleId(Long roleId) {
+        return roleDeptMapper.selectList(new LambdaQueryWrapper<SysRoleDept>().eq(SysRoleDept::getRoleId, roleId))
+                .stream()
+                .map(SysRoleDept::getDeptId)
+                .toList();
     }
 
     /** 按唯一索引列 role_code（结合逻辑删除）查询角色 */
@@ -687,6 +806,18 @@ public class SysRolePermService {
         }
     }
 
+    private static boolean isSuperAdminRole(SysRole role) {
+        return role != null && LoginUser.SUPER_ADMIN_ROLE.equalsIgnoreCase(role.getRoleCode());
+    }
+
+    private static boolean isBuiltinRole(SysRole role) {
+        return role != null && Integer.valueOf(1).equals(role.getBuiltinFlag());
+    }
+
+    private static UserRolePermBundle emptySelfOnlyBundle() {
+        return new UserRolePermBundle(Collections.emptySet(), Collections.emptySet(), false, true, Collections.emptySet());
+    }
+
     private int safeReadDataScope(Integer scope) {
         if (scope == null || scope < DataScopeHelper.SCOPE_ALL || scope > DataScopeHelper.SCOPE_SELF_ONLY) {
             return DataScopeHelper.SCOPE_SELF_ONLY;
@@ -694,29 +825,17 @@ public class SysRolePermService {
         return scope;
     }
 
-    /**
-     * 过滤掉祖先链路存在停用或缺失节点的菜单，防止父目录停用后其下级菜单或按钮权限继续生效。
-     */
-    private List<SysMenu> filterWithEnabledAncestors(List<SysMenu> enabledMenus) {
-        if (enabledMenus == null || enabledMenus.isEmpty()) {
-            return Collections.emptyList();
-        }
-        Map<Long, SysMenu> byId = new HashMap<>(enabledMenus.size());
-        for (SysMenu m : enabledMenus) {
-            byId.put(m.getId(), m);
-        }
-        return enabledMenus.stream().filter(m -> {
-            Long pid = m.getParentId();
-            int guard = 0;
-            while (pid != null && pid != 0L && guard++ < 32) {
-                SysMenu parent = byId.get(pid);
-                if (parent == null) {
-                    return false;
-                }
-                pid = parent.getParentId();
-            }
-            return pid == null || pid == 0L;
-        }).toList();
+    private PermTreeVO toPermTreeVO(SysMenu item) {
+        PermTreeVO vo = new PermTreeVO();
+        vo.setId(item.getId());
+        vo.setParentId(item.getParentId());
+        vo.setPermName(item.getMenuName());
+        vo.setPermType(item.getMenuType());
+        vo.setPermCode(item.getPermCode());
+        vo.setRoutePath(item.getRoutePath());
+        vo.setIconName(item.getIconName());
+        vo.setSortOrder(item.getSortOrder());
+        return vo;
     }
 
     private void kickUsersOfRoleAfterCommit(Long roleId, String reason) {

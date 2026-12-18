@@ -29,6 +29,21 @@ const BUILTIN_DICT_CODES = new Set([
   'sys_login_event'
 ])
 
+/**
+ * 字典数据项标签语义颜色选项（与后端 SysDictService.VALID_TAG_STYLES 及全站 DictTag 组件保持一致）。
+ * 注意：标签颜色属于字典数据项（sys_dict_item.tag_style），全站状态/审计标签均依赖该字段渲染，不可移除。
+ */
+const TAG_STYLE_OPTIONS: Array<{
+  value: 'primary' | 'success' | 'warning' | 'danger' | 'info'
+  label: string
+}> = [
+  { value: 'primary', label: '默认蓝 (primary)' },
+  { value: 'success', label: '成功绿 (success)' },
+  { value: 'warning', label: '警告橙 (warning)' },
+  { value: 'danger', label: '危险红 (danger)' },
+  { value: 'info', label: '中性灰 (info)' }
+]
+
 function isBuiltinDict(dictCode?: string): boolean {
   return Boolean(dictCode && BUILTIN_DICT_CODES.has(dictCode.trim().toLowerCase()))
 }
@@ -532,6 +547,21 @@ onMounted(() => {
         </el-form-item>
         <el-form-item label="存储键值" prop="itemValue">
           <el-input v-model="itemForm.itemValue" maxlength="50" placeholder="例如：PENDING 或 1" />
+        </el-form-item>
+        <el-form-item label="标签颜色" prop="tagStyle">
+          <el-select v-model="itemForm.tagStyle" style="width: 100%">
+            <el-option
+              v-for="opt in TAG_STYLE_OPTIONS"
+              :key="opt.value"
+              :label="opt.label"
+              :value="opt.value"
+            >
+              <div style="display: flex; align-items: center; justify-content: space-between">
+                <span>{{ opt.label }}</span>
+                <el-tag :type="opt.value" size="small">预览</el-tag>
+              </div>
+            </el-option>
+          </el-select>
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12">

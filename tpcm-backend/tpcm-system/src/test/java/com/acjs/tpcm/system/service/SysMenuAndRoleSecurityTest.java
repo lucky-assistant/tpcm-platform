@@ -84,11 +84,17 @@ class SysMenuAndRoleSecurityTest {
         SecurityContextHolder.clearContext();
     }
 
-    private LoginUser loginAs(Set<String> roles, Set<String> perms, boolean dataScopeAll, Set<Long> deptIds, Long ownDeptId) {
+    private LoginUser loginAs(
+            String account,
+            Set<String> roles,
+            Set<String> perms,
+            boolean dataScopeAll,
+            Set<Long> deptIds,
+            Long ownDeptId) {
         LoginUser lu = new LoginUser();
         lu.setUserId(200L);
         lu.setDeptId(ownDeptId);
-        lu.setUserAccount("ops_user");
+        lu.setUserAccount(account);
         lu.setRoleCodes(roles);
         lu.setPermCodes(perms);
         lu.setDataScopeAll(dataScopeAll);
@@ -97,6 +103,10 @@ class SysMenuAndRoleSecurityTest {
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(lu, null, Collections.emptyList()));
         return lu;
+    }
+
+    private LoginUser loginAs(Set<String> roles, Set<String> perms, boolean dataScopeAll, Set<Long> deptIds, Long ownDeptId) {
+        return loginAs("ops_user", roles, perms, dataScopeAll, deptIds, ownDeptId);
     }
 
     @Test
@@ -287,8 +297,11 @@ class SysMenuAndRoleSecurityTest {
         BizException disEx = assertThrows(BizException.class, () -> rolePermService.saveRole(disableBuiltin));
         assertTrue(disEx.getMessage().contains("不允许停用"));
 
-        // 2. 安全保密员（sec_admin）可向自定义角色授予非审计权限，但禁止授予安全审计权限
-        loginAs(Set.of(LoginUser.SEC_ADMIN_ROLE), Set.of("sys:role:grant", "sys:role:view"), true, Collections.emptySet(), 100L);
+        // 2. 专职授权官（sec_admin）可向自身 dataScope 内的自定义角色分配全量菜单，但严禁越出自身 dataScope；
+        //    其他普通自定义管理员（非 sec_admin）仍严格受限于自身当前 permCodes 子集
+        loginAs(Set.of(LoginUser.SEC_ADMIN_ROLE),
+                Set.of("sys:role:grant", "sys:role:view"),
+                true, Collections.emptySet(), 100L);
         SysRole customRole = new SysRole();
         customRole.setId(30010L);
         customRole.setRoleCode("biz_operator");
@@ -296,32 +309,75 @@ class SysMenuAndRoleSecurityTest {
         customRole.setBuiltinFlag(0);
         customRole.setDataScope(DataScopeHelper.SCOPE_ALL);
         when(roleMapper.selectById(30010L)).thenReturn(customRole);
-        when(roleMenuMapper.selectList(any())).thenReturn(Collections.emptyList());
 
         SysMenu auditMenu = new SysMenu();
         auditMenu.setId(30210L);
         auditMenu.setPermCode("sys:audit:view");
-        when(menuMapper.selectList(any())).thenReturn(List.of(auditMenu));
-
-        RoleGrantPermDTO grantAudit = new RoleGrantPermDTO();
-        grantAudit.setRoleId(30010L);
-        grantAudit.setPermIds(List.of(30210L));
-        BizException auditEx = assertThrows(BizException.class, () -> rolePermService.grantRolePerms(grantAudit));
-        assertTrue(auditEx.getMessage().contains("安全审计权限"));
-
         SysMenu deptMenu = new SysMenu();
         deptMenu.setId(30105L);
         deptMenu.setPermCode("sys:dept:view");
+        when(menuMapper.selectList(any())).thenReturn(List.of(auditMenu, deptMenu));
+
+        RoleGrantPermDTO secGrantAll = new RoleGrantPermDTO();
+        secGrantAll.setRoleId(30010L);
+        secGrantAll.setPermIds(List.of(30210L, 30105L));
+        assertDoesNotThrow(() -> rolePermService.grantRolePerms(secGrantAll));
+
+        // 2.1 若 sec_admin 自身 dataScope 收窄为仅某部门，则仍禁止操作全量数据权限角色
+        loginAs("scoped_sec", Set.of(LoginUser.SEC_ADMIN_ROLE),
+                Set.of("sys:role:grant", "sys:role:view"),
+                false, Set.of(101L), 101L);
+        BizException secScopeEx = assertThrows(BizException.class, () -> rolePermService.grantRolePerms(secGrantAll));
+        assertTrue(secScopeEx.getMessage().contains("全部数据权限"));
+
+        // 2.2 非 sec_admin 的普通自定义管理员严格按自身当前 permCodes 子集收敛，禁止授出未拥有的菜单权限
+        loginAs("normal_mgr", Set.of("ops_manager"),
+                Set.of("sys:role:grant", "sys:role:view", "sys:user:view"),
+                true, Collections.emptySet(), 100L);
+        when(roleMenuMapper.selectList(any())).thenReturn(Collections.emptyList());
         when(menuMapper.selectList(any())).thenReturn(List.of(deptMenu));
 
-        RoleGrantPermDTO grantBiz = new RoleGrantPermDTO();
-        grantBiz.setRoleId(30010L);
-        grantBiz.setPermIds(List.of(30105L));
-        assertDoesNotThrow(() -> rolePermService.grantRolePerms(grantBiz));
+        RoleGrantPermDTO normalGrantUnowned = new RoleGrantPermDTO();
+        normalGrantUnowned.setRoleId(30010L);
+        normalGrantUnowned.setPermIds(List.of(30105L));
+        BizException unownedEx = assertThrows(BizException.class, () -> rolePermService.grantRolePerms(normalGrantUnowned));
+        assertTrue(unownedEx.getMessage().contains("sys:dept:view"));
+
+        SysMenu ownedUserMenu = new SysMenu();
+        ownedUserMenu.setId(30110L);
+        ownedUserMenu.setPermCode("sys:user:view");
+        when(menuMapper.selectList(any())).thenReturn(List.of(ownedUserMenu));
+
+        RoleGrantPermDTO normalGrantOwned = new RoleGrantPermDTO();
+        normalGrantOwned.setRoleId(30010L);
+        normalGrantOwned.setPermIds(List.of(30110L));
+        assertDoesNotThrow(() -> rolePermService.grantRolePerms(normalGrantOwned));
+
+        // 2.3 自定义角色完整授予与 sec_admin 同等的核心授权权限后，享有同等全菜单授出能力（仍严格受限于自身 dataScope）
+        loginAs("branch_sec", Set.of("branch_sec_admin"),
+                LoginUser.SECURITY_GRANT_CORE_PERMS,
+                false, Set.of(101L), 101L);
+        SysRole branchCustomRole = new SysRole();
+        branchCustomRole.setId(30011L);
+        branchCustomRole.setRoleCode("branch_biz");
+        branchCustomRole.setRoleName("分部业务员");
+        branchCustomRole.setBuiltinFlag(0);
+        branchCustomRole.setDataScope(DataScopeHelper.SCOPE_DEPT_ONLY);
+        when(roleMapper.selectById(30011L)).thenReturn(branchCustomRole);
+        when(menuMapper.selectList(any())).thenReturn(List.of(auditMenu, deptMenu));
+
+        RoleGrantPermDTO branchGrantAll = new RoleGrantPermDTO();
+        branchGrantAll.setRoleId(30011L);
+        branchGrantAll.setPermIds(List.of(30210L, 30105L));
+        assertDoesNotThrow(() -> rolePermService.grantRolePerms(branchGrantAll));
+
+        // 分部自定义授权官依然不能越出自身 dataScope 操作全量数据权限角色
+        BizException branchScopeEx = assertThrows(BizException.class, () -> rolePermService.grantRolePerms(secGrantAll));
+        assertTrue(branchScopeEx.getMessage().contains("全部数据权限"));
     }
 
     @Test
-    void shouldDistinguishBuiltinRoleEditingVsUserRoleAssignment() {
+    void shouldDistinguishGenesisCustomSuperSecAdminAndNormalAdminRoleAuthority() {
         SysRole sysAdminRole = new SysRole();
         sysAdminRole.setId(20002L);
         sysAdminRole.setRoleCode(LoginUser.SYS_ADMIN_ROLE);
@@ -336,7 +392,7 @@ class SysMenuAndRoleSecurityTest {
         superAdminRole.setBuiltinFlag(1);
         superAdminRole.setDataScope(DataScopeHelper.SCOPE_ALL);
 
-        // 1. sec_admin 不可修改内置角色菜单，但可将非 super_admin 的内置角色分配给用户
+        // 1. 专职授权官（sec_admin）不可修改内置角色，不可分配 super_admin，但在自身 dataScope 内可分配非超管角色
         LoginUser secOp = loginAs(Set.of(LoginUser.SEC_ADMIN_ROLE), Set.of("sys:user:assign-role"), true, Collections.emptySet(), 100L);
         BizException editBuiltinEx = assertThrows(BizException.class,
                 () -> rolePermService.assertRoleWithinOperatorAuthority(sysAdminRole, secOp));
@@ -345,12 +401,137 @@ class SysMenuAndRoleSecurityTest {
 
         BizException assignSuperEx = assertThrows(BizException.class,
                 () -> rolePermService.assertRoleAssignableToUser(superAdminRole, secOp));
-        assertTrue(assignSuperEx.getMessage().contains("仅系统内置超级管理员"));
+        assertTrue(assignSuperEx.getMessage().contains("创世超级管理员"));
 
-        // 2. 常规/自定义超管（非内置 admin）可调整内置三员角色，但仍不可分配 super_admin
-        LoginUser regularSuper = loginAs(Set.of(LoginUser.SUPER_ADMIN_ROLE), Set.of(LoginUser.ALL_PERMISSION_WILDCARD), true, Collections.emptySet(), 100L);
-        assertDoesNotThrow(() -> rolePermService.assertRoleWithinOperatorAuthority(sysAdminRole, regularSuper));
-        assertDoesNotThrow(() -> rolePermService.assertRoleAssignableToUser(sysAdminRole, regularSuper));
-        assertThrows(BizException.class, () -> rolePermService.assertRoleAssignableToUser(superAdminRole, regularSuper));
+        // 2. 其他普通自定义管理员（非 sec_admin）不可分配含自身未拥有权限的角色
+        LoginUser normalOp = loginAs("normal_mgr", Set.of("ops_manager"), Set.of("sys:user:assign-role"), true, Collections.emptySet(), 100L);
+        SysRoleMenu sysMenuBind = new SysRoleMenu();
+        sysMenuBind.setRoleId(20002L);
+        sysMenuBind.setMenuId(30172L);
+        when(roleMenuMapper.selectList(any())).thenReturn(List.of(sysMenuBind));
+        SysMenu upgradeMenu = new SysMenu();
+        upgradeMenu.setId(30172L);
+        upgradeMenu.setPermCode("sys:upgrade:exec");
+        when(menuMapper.selectList(any())).thenReturn(List.of(upgradeMenu));
+
+        BizException assignHigherEx = assertThrows(BizException.class,
+                () -> rolePermService.assertRoleAssignableToUser(sysAdminRole, normalOp));
+        assertTrue(assignHigherEx.getMessage().contains("sys:upgrade:exec"));
+
+        // 3. L1 自定义超管可调整非 super_admin 的内置角色与分配普通角色，但严禁修改或分配 super_admin
+        LoginUser customSuper = loginAs("custom_super", Set.of(LoginUser.SUPER_ADMIN_ROLE),
+                Set.of(LoginUser.ALL_PERMISSION_WILDCARD), true, Collections.emptySet(), 100L);
+        assertDoesNotThrow(() -> rolePermService.assertRoleWithinOperatorAuthority(sysAdminRole, customSuper));
+        assertDoesNotThrow(() -> rolePermService.assertRoleAssignableToUser(sysAdminRole, customSuper));
+        assertThrows(BizException.class, () -> rolePermService.assertRoleWithinOperatorAuthority(superAdminRole, customSuper));
+        assertThrows(BizException.class, () -> rolePermService.assertRoleAssignableToUser(superAdminRole, customSuper));
+
+        // 4. L0 创世超管可对外分配 super_admin，但 super_admin 角色定义本身仍受不可变保护
+        LoginUser genesisSuper = loginAs("admin", Set.of(LoginUser.SUPER_ADMIN_ROLE),
+                Set.of(LoginUser.ALL_PERMISSION_WILDCARD), true, Collections.emptySet(), 100L);
+        assertDoesNotThrow(() -> rolePermService.assertRoleAssignableToUser(superAdminRole, genesisSuper));
+        assertThrows(BizException.class, () -> rolePermService.assertRoleWithinOperatorAuthority(superAdminRole, genesisSuper));
+    }
+
+    @Test
+    void shouldBlockEditingSuperAdminRoleAndProbingSuperAdminPermsByNonSuperAdmin() {
+        SysRole superRole = new SysRole();
+        superRole.setId(20001L);
+        superRole.setRoleCode(LoginUser.SUPER_ADMIN_ROLE);
+        superRole.setRoleName("超级管理员");
+        superRole.setBuiltinFlag(1);
+        superRole.setStatusFlag(1);
+        superRole.setDataScope(DataScopeHelper.SCOPE_ALL);
+        when(roleMapper.selectById(20001L)).thenReturn(superRole);
+
+        // 1. 即使 L1 自定义超管也不允许通过 updateRole 修改 super_admin 角色信息
+        loginAs("custom_super", Set.of(LoginUser.SUPER_ADMIN_ROLE),
+                Set.of(LoginUser.ALL_PERMISSION_WILDCARD), true, Collections.emptySet(), 100L);
+        when(roleMapper.selectOne(any())).thenReturn(superRole);
+        when(roleMapper.selectList(any())).thenReturn(List.of(superRole));
+
+        RoleSaveDTO editSuperDto = new RoleSaveDTO();
+        editSuperDto.setId(20001L);
+        editSuperDto.setRoleCode(LoginUser.SUPER_ADMIN_ROLE);
+        editSuperDto.setRoleName("被篡改的超管");
+        editSuperDto.setDataScope(DataScopeHelper.SCOPE_ALL);
+        editSuperDto.setStatusFlag(1);
+        BizException editEx = assertThrows(BizException.class, () -> rolePermService.saveRole(editSuperDto));
+        assertTrue(editEx.getMessage().contains("超级管理员角色受最高保护"));
+        verify(roleMapper, never()).updateById(any(SysRole.class));
+
+        // 2. 普通管理员不可越权探测 super_admin 角色的权限列表或部门列表（防 IDOR）
+        loginAs("ops_user", Set.of("ops_manager"), Set.of("sys:role:view"), false, Set.of(101L), 101L);
+        assertThrows(BizException.class, () -> rolePermService.listPermIdsByRoleId(20001L));
+        assertThrows(BizException.class, () -> rolePermService.listDeptIdsByRoleId(20001L));
+    }
+
+    @Test
+    void shouldEnforceMenuParentOwnershipVisibilityAndBlankPermCodeProtection() {
+        loginAs("ops_user", Set.of("ops_manager"),
+                Set.of("sys:dir:manage", "sys:menu:view", "sys:menu:create", "sys:menu:update", "sys:menu:delete"),
+                false, Set.of(101L), 101L);
+
+        // 1. 禁止向未拥有的父目录（如安全审计中心）下挂载新菜单
+        SysMenu auditDir = new SysMenu();
+        auditDir.setId(30200L);
+        auditDir.setParentId(0L);
+        auditDir.setMenuName("安全审计中心");
+        auditDir.setMenuType(1);
+        auditDir.setPermCode("sys:dir:audit");
+        when(menuMapper.selectById(30200L)).thenReturn(auditDir);
+
+        MenuSaveDTO attachUnderAudit = new MenuSaveDTO();
+        attachUnderAudit.setParentId(30200L);
+        attachUnderAudit.setMenuName("偷挂按钮");
+        attachUnderAudit.setMenuType(3);
+        attachUnderAudit.setPermCode("sys:menu:view");
+        BizException attachEx = assertThrows(BizException.class, () -> menuService.saveMenu(attachUnderAudit));
+        assertTrue(attachEx.getMessage().contains("sys:dir:audit"));
+
+        // 2. 禁止隐藏（visibleFlag=0）包含未拥有子权限的共享父目录
+        SysMenu sharedDir = new SysMenu();
+        sharedDir.setId(30100L);
+        sharedDir.setParentId(0L);
+        sharedDir.setMenuName("系统核心管理");
+        sharedDir.setMenuType(1);
+        sharedDir.setPermCode("sys:dir:manage");
+        sharedDir.setVisibleFlag(1);
+        sharedDir.setStatusFlag(1);
+
+        SysMenu unownedChild = new SysMenu();
+        unownedChild.setId(30140L);
+        unownedChild.setParentId(30100L);
+        unownedChild.setMenuName("安全与系统参数");
+        unownedChild.setMenuType(2);
+        unownedChild.setPermCode("sys:config:view");
+
+        when(menuMapper.selectById(30100L)).thenReturn(sharedDir);
+        when(menuMapper.selectList(any())).thenReturn(List.of(sharedDir, unownedChild));
+
+        MenuSaveDTO hideDirDto = new MenuSaveDTO();
+        hideDirDto.setId(30100L);
+        hideDirDto.setParentId(0L);
+        hideDirDto.setMenuName("系统核心管理");
+        hideDirDto.setMenuType(1);
+        hideDirDto.setPermCode("sys:dir:manage");
+        hideDirDto.setVisibleFlag(0);
+        hideDirDto.setStatusFlag(1);
+        BizException hideEx = assertThrows(BizException.class, () -> menuService.saveMenu(hideDirDto));
+        assertTrue(hideEx.getMessage().contains("sys:config:view"));
+
+        // 3. 禁止删除无 permCode 但未授权给自己的菜单节点
+        SysMenu unownedBlankPermPage = new SysMenu();
+        unownedBlankPermPage.setId(99001L);
+        unownedBlankPermPage.setParentId(0L);
+        unownedBlankPermPage.setMenuName("隐藏业务页");
+        unownedBlankPermPage.setMenuType(2);
+        unownedBlankPermPage.setPermCode(null);
+        when(menuMapper.selectById(99001L)).thenReturn(unownedBlankPermPage);
+        when(userRoleMapper.selectList(any())).thenReturn(Collections.emptyList());
+
+        BizException blankDelEx = assertThrows(BizException.class, () -> menuService.deleteMenu(99001L));
+        assertTrue(blankDelEx.getMessage().contains("未获授权"));
+        verify(menuMapper, never()).deleteById(99001L);
     }
 }

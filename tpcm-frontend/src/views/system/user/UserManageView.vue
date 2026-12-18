@@ -35,23 +35,22 @@ function isBuiltinAccount(account?: string): boolean {
 
 const authStore = useAuthStore()
 const currentLoginUserId = computed(() => String(authStore.userInfo?.userId || ''))
-const isBuiltinAdmin = computed(
-  () => (authStore.userInfo?.userAccount || '').toLowerCase() === 'admin'
-)
 const canAssignRole = computed(() => authStore.hasPerm('sys:user:assign-role'))
-function isSelfRegularSuperAdmin(row: UserVO): boolean {
+const isEditingSelf = computed(
+  () => isEdit.value && Boolean(userForm.id) && String(userForm.id) === currentLoginUserId.value
+)
+/** 编辑内置受保护账号或自身账号时禁止停用状态，与后端前置校验保持一致 */
+const isEditingProtectedUser = computed(
+  () => isEdit.value && (isBuiltinAccount(userForm.userAccount) || isEditingSelf.value)
+)
+/** 非超管不可维护其他系统内置账号（sysadmin/secadmin/audadmin） */
+function isBuiltinLockedForOperator(row: UserVO): boolean {
   return (
-    String(row.id) === currentLoginUserId.value &&
-    authStore.isSuperAdmin &&
-    !isBuiltinAdmin.value
+    !authStore.isSuperAdmin &&
+    isBuiltinAccount(row.userAccount) &&
+    String(row.id) !== currentLoginUserId.value
   )
 }
-const isEditingProtectedUser = computed(
-  () =>
-    isEdit.value &&
-    (isBuiltinAccount(userForm.userAccount) ||
-      (Boolean(userForm.id) && String(userForm.id) === currentLoginUserId.value))
-)
 
 const exporting = ref(false)
 const roleOptions = ref<RoleInfoVO[]>([])
@@ -60,14 +59,29 @@ const deptTree = ref<DeptTreeVO[]>([])
 const extraDeptNode = ref<DeptTreeVO | null>(null)
 const deptTreeRef = ref<InstanceType<typeof ElTree>>()
 
-const dialogDeptTree = computed<DeptTreeVO[]>(() => {
-  if (!extraDeptNode.value) return deptTree.value
-  const existsInTree = (nodes: DeptTreeVO[], id: string): boolean =>
-    nodes.some((n) => n.id === id || (n.children ? existsInTree(n.children, id) : false))
-  if (existsInTree(deptTree.value, extraDeptNode.value.id)) {
-    return deptTree.value
+const dialogDeptTree = computed<Array<DeptTreeVO & { disabled?: boolean }>>(() => {
+  const baseTree = (() => {
+    if (!extraDeptNode.value) return deptTree.value
+    const existsInTree = (nodes: DeptTreeVO[], id: string): boolean =>
+      nodes.some((n) => n.id === id || (n.children ? existsInTree(n.children, id) : false))
+    if (existsInTree(deptTree.value, extraDeptNode.value.id)) {
+      return deptTree.value
+    }
+    return [...deptTree.value, extraDeptNode.value]
+  })()
+
+  if (authStore.isDataScopeAll) {
+    return baseTree
   }
-  return [...deptTree.value, extraDeptNode.value]
+  const allowed = authStore.dataScopeDeptIdSet
+  const selfDeptId = isEditingSelf.value && userForm.deptId ? String(userForm.deptId) : ''
+  const markScope = (nodes: DeptTreeVO[]): Array<DeptTreeVO & { disabled?: boolean }> =>
+    nodes.map((n) => ({
+      ...n,
+      disabled: !allowed.has(String(n.id)) && String(n.id) !== selfDeptId,
+      children: n.children ? markScope(n.children) : undefined
+    }))
+  return markScope(baseTree)
 })
 
 const superAdminRoleId = computed<string | undefined>(
@@ -200,7 +214,13 @@ function openCreateDialog(): void {
   extraRoleOptions.value = []
   extraDeptNode.value = null
   userForm.id = undefined
-  userForm.deptId = queryParams.deptId
+  const defaultScopedDept =
+    !authStore.isDataScopeAll &&
+    authStore.userInfo?.deptId &&
+    authStore.dataScopeDeptIdSet.has(String(authStore.userInfo.deptId))
+      ? String(authStore.userInfo.deptId)
+      : undefined
+  userForm.deptId = queryParams.deptId || defaultScopedDept
   userForm.userAccount = ''
   userForm.userName = ''
   userForm.useDefaultPassword = true
@@ -513,7 +533,7 @@ onMounted(() => {
         <el-table-column label="操作" width="235" fixed="right">
           <template #default="{ row }">
             <template v-if="row.userAccount === 'admin'">
-              <el-tag type="info" size="small" effect="plain">内置受保护</el-tag>
+              <el-tag type="info" size="small" effect="plain">创世超管受保护</el-tag>
               <el-button
                 v-if="row.locked"
                 v-perm="'sys:user:unlock'"
@@ -526,8 +546,8 @@ onMounted(() => {
                 解锁
               </el-button>
             </template>
-            <template v-else-if="isSelfRegularSuperAdmin(row)">
-              <el-tag type="info" size="small" effect="plain">当前超管受保护</el-tag>
+            <template v-else-if="isBuiltinLockedForOperator(row)">
+              <el-tag type="info" size="small" effect="plain">内置受保护</el-tag>
             </template>
             <template v-else>
               <el-button
@@ -540,6 +560,7 @@ onMounted(() => {
                 编辑
               </el-button>
               <el-button
+                v-if="String(row.id) !== currentLoginUserId"
                 v-perm="'sys:user:reset-pwd'"
                 type="primary"
                 link
@@ -661,9 +682,13 @@ onMounted(() => {
             collapse-tags
             collapse-tags-tooltip
             :max-collapse-tags="3"
-            :disabled="!canAssignRole"
+            :disabled="!canAssignRole || isEditingSelf"
             :placeholder="
-              canAssignRole ? '请选择用户所属角色（选填）' : '当前账号缺少分配角色权限，不可操作'
+              isEditingSelf
+                ? '当前登录账号不允许在此修改自身角色'
+                : canAssignRole
+                  ? '请选择用户所属角色（选填）'
+                  : '当前账号缺少分配角色权限，不可操作'
             "
             style="width: 100%"
             @change="handleRoleSelectionChange"
@@ -676,7 +701,10 @@ onMounted(() => {
               :disabled="role.disabled"
             />
           </el-select>
-          <div v-if="!canAssignRole" class="tpcm-form-tip">
+          <div v-if="isEditingSelf" class="tpcm-form-tip">
+            为防止自我提权或误降权，不允许在用户管理中修改当前登录账号自身的角色。
+          </div>
+          <div v-else-if="!canAssignRole" class="tpcm-form-tip">
             当前账号未授予【分配用户角色（sys:user:assign-role）】权限，仅可维护用户基础信息。
           </div>
           <div v-else-if="isSuperAdminRoleSelected" class="tpcm-form-tip">

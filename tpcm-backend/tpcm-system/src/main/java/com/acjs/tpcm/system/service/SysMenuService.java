@@ -8,16 +8,18 @@ import com.acjs.tpcm.framework.orm.TransactionUtils;
 import com.acjs.tpcm.framework.security.manager.SecurityContextUtils;
 import com.acjs.tpcm.framework.security.manager.TokenSessionManager;
 import com.acjs.tpcm.framework.security.model.LoginUser;
+import com.acjs.tpcm.system.domain.dto.MenuSaveDTO;
 import com.acjs.tpcm.system.domain.entity.SysMenu;
 import com.acjs.tpcm.system.domain.entity.SysRole;
 import com.acjs.tpcm.system.domain.entity.SysRoleMenu;
 import com.acjs.tpcm.system.domain.entity.SysUserRole;
-import com.acjs.tpcm.system.domain.dto.MenuSaveDTO;
 import com.acjs.tpcm.system.domain.vo.MenuTreeVO;
 import com.acjs.tpcm.system.mapper.SysMenuMapper;
 import com.acjs.tpcm.system.mapper.SysRoleMapper;
 import com.acjs.tpcm.system.mapper.SysRoleMenuMapper;
 import com.acjs.tpcm.system.mapper.SysUserRoleMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,16 +28,27 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 动态菜单与三级按钮权限资源管理服务
+ * 动态菜单与三级按钮权限资源管理服务。
+ * <p>
+ * 安全不变量（Fail-Closed）：
+ * 1. 严禁在任何菜单节点中配置超管通配权限码 {@code *:*:*}；
+ * 2. 管理端列表与增删改均按操作者当前权限边界收敛：超级管理员可维护全量菜单，
+ *    非超管仅可见并操作自身已拥有的菜单节点及其完整归属子树，禁止挂载至未拥有上级或修改含未拥有子权限的共享目录；
+ * 3. 副作用：菜单权限码、启停状态、类型、父级变更或节点删除后，在事务提交后踢出受影响角色的在线会话。
+ * </p>
  */
 @Service
 public class SysMenuService {
+
+    private static final Logger log = LoggerFactory.getLogger(SysMenuService.class);
+    private static final int MAX_TREE_DEPTH = 32;
 
     private final SysMenuMapper menuMapper;
     private final SysRoleMenuMapper roleMenuMapper;
@@ -57,26 +70,41 @@ public class SysMenuService {
     }
 
     /**
-     * 管理端查询全量菜单与按钮权限树（含停用与隐藏节点）
+     * 管理端查询菜单与按钮权限树（含停用与隐藏节点）。
+     * <p>
+     * 可见性边界：超管可见全量节点；非超管仅可见自身已授权节点及其上级目录链路，避免暴露高权模块结构；
+     * 未登录上下文按 Fail-Closed 返回空列表。
+     * </p>
      */
     public List<MenuTreeVO> listManageMenuTree(String keyword) {
+        LoginUser operator = SecurityContextUtils.getLoginUser();
+        if (operator == null) {
+            return Collections.emptyList();
+        }
         List<SysMenu> all = menuMapper.selectList(new LambdaQueryWrapper<SysMenu>()
                 .orderByAsc(SysMenu::getSortOrder)
                 .orderByAsc(SysMenu::getId));
-        List<MenuTreeVO> vos = all.stream().map(this::toTreeVO).toList();
+        if (all.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<SysMenu> visibleMenus = operator.isSuperAdmin()
+                ? all
+                : filterMenusVisibleToOperator(all, operator);
+        List<MenuTreeVO> vos = visibleMenus.stream().map(this::toTreeVO).toList();
         if (keyword != null && !keyword.isBlank()) {
-            String kw = keyword.trim().toLowerCase();
+            String kw = keyword.trim().toLowerCase(Locale.ROOT);
             return vos.stream()
-                    .filter(v -> (v.getMenuName() != null && v.getMenuName().toLowerCase().contains(kw))
-                            || (v.getPermCode() != null && v.getPermCode().toLowerCase().contains(kw))
-                            || (v.getRoutePath() != null && v.getRoutePath().toLowerCase().contains(kw)))
+                    .filter(v -> (v.getMenuName() != null && v.getMenuName().toLowerCase(Locale.ROOT).contains(kw))
+                            || (v.getPermCode() != null && v.getPermCode().toLowerCase(Locale.ROOT).contains(kw))
+                            || (v.getRoutePath() != null && v.getRoutePath().toLowerCase(Locale.ROOT).contains(kw)))
                     .toList();
         }
         return TreeUtils.buildTree(vos, 0L, MenuTreeVO::getId, MenuTreeVO::getParentId, MenuTreeVO::setChildren);
     }
 
     /**
-     * 构建当前登录人可见的导航菜单与动态路由树（仅返回启用状态的 1-目录 与 2-页面菜单）
+     * 构建当前登录人可见的导航菜单与动态路由树（仅返回启用状态的 1-目录 与 2-页面菜单）。
      */
     public List<MenuTreeVO> buildUserNavMenuTree(Long userId, boolean superAdmin) {
         List<SysMenu> rawEnabledNavMenus = menuMapper.selectList(new LambdaQueryWrapper<SysMenu>()
@@ -84,26 +112,7 @@ public class SysMenuService {
                 .eq(SysMenu::getStatusFlag, 1)
                 .orderByAsc(SysMenu::getSortOrder)
                 .orderByAsc(SysMenu::getId));
-        if (rawEnabledNavMenus.isEmpty()) {
-            return Collections.emptyList();
-        }
-        // 剔除父目录已被停用的孤儿节点，防止 TreeUtils 将其错误提升为顶级菜单
-        Map<Long, SysMenu> enabledById = new HashMap<>(rawEnabledNavMenus.size());
-        for (SysMenu m : rawEnabledNavMenus) {
-            enabledById.put(m.getId(), m);
-        }
-        List<SysMenu> navMenus = rawEnabledNavMenus.stream().filter(m -> {
-            Long pid = m.getParentId();
-            int guard = 0;
-            while (pid != null && pid != 0L && guard++ < 32) {
-                SysMenu parent = enabledById.get(pid);
-                if (parent == null) {
-                    return false;
-                }
-                pid = parent.getParentId();
-            }
-            return pid == null || pid == 0L;
-        }).toList();
+        List<SysMenu> navMenus = filterWithEnabledAncestors(rawEnabledNavMenus);
         if (navMenus.isEmpty()) {
             return Collections.emptyList();
         }
@@ -116,151 +125,297 @@ public class SysMenuService {
             if (grantedMenuIds.isEmpty()) {
                 return Collections.emptyList();
             }
-            // 自动补齐已授权页面菜单的上级目录节点，确保侧边栏层级完整
-            Map<Long, SysMenu> byId = new HashMap<>();
-            for (SysMenu m : navMenus) {
-                byId.put(m.getId(), m);
-            }
-            Set<Long> finalIds = new HashSet<>();
-            for (SysMenu m : navMenus) {
-                if (grantedMenuIds.contains(m.getId())) {
-                    finalIds.add(m.getId());
-                    Long pid = m.getParentId();
-                    while (pid != null && pid != 0L && byId.containsKey(pid)) {
-                        finalIds.add(pid);
-                        pid = byId.get(pid).getParentId();
-                    }
-                }
-            }
-            allowed = navMenus.stream().filter(m -> finalIds.contains(m.getId())).toList();
+            Set<Long> visibleIds = expandWithAncestors(navMenus, grantedMenuIds);
+            allowed = navMenus.stream().filter(m -> visibleIds.contains(m.getId())).toList();
         }
 
         List<MenuTreeVO> vos = allowed.stream().map(this::toTreeVO).toList();
         List<MenuTreeVO> tree = TreeUtils.buildTree(
                 vos, 0L, MenuTreeVO::getId, MenuTreeVO::getParentId, MenuTreeVO::setChildren);
-        // 过滤掉无任何子菜单的空目录
+        // 过滤掉无任何子页面的空目录，避免侧边栏出现不可点击空分组
         return pruneEmptyDirectories(tree);
     }
 
+    /**
+     * 新增或更新菜单/按钮权限节点。
+     * <p>
+     * 流程按“校验 -> 前置权限与拓扑检查 -> 核心写入 -> 提交后会话失效”组织。
+     * </p>
+     */
     @Transactional(rollbackFor = Exception.class)
     public void saveMenu(MenuSaveDTO dto) {
+        // 一、参数校验与归一化
         Long parentId = dto.getParentId() == null ? 0L : dto.getParentId();
-        int type = dto.getMenuType();
-        if (type < 1 || type > 3) {
-            throw new BizException("菜单资源类型非法（仅支持 1-目录、2-页面菜单、3-功能按钮）");
-        }
-        if (type == 2 && (dto.getRoutePath() == null || dto.getRoutePath().isBlank())) {
-            throw new BizException("页面菜单必须配置路由地址（routePath）");
-        }
-        String newPerm = dto.getPermCode() == null || dto.getPermCode().isBlank() ? null : dto.getPermCode().trim();
-        if (LoginUser.ALL_PERMISSION_WILDCARD.equals(newPerm)) {
-            throw new BizException("禁止在菜单节点中配置超级管理员通配权限码 [*:*:*]");
-        }
-        LoginUser operator = SecurityContextUtils.getLoginUser();
-        if (operator == null) {
-            throw new BizException("当前未登录");
-        }
-        if (!operator.isSuperAdmin() && newPerm != null) {
-            Set<String> myPerms = operator.getPermCodes() == null ? Collections.emptySet() : operator.getPermCodes();
-            if (!myPerms.contains(newPerm)) {
-                throw new BizException("权限不足：禁止配置您自身未拥有的权限标识 [" + newPerm + "]");
-            }
-        }
-        if (parentId != 0L) {
-            SysMenu parent = menuMapper.selectById(parentId);
-            if (parent == null) {
-                throw new BizException("所选上级菜单不存在");
-            }
-            if (Integer.valueOf(3).equals(parent.getMenuType())) {
-                throw new BizException("功能按钮节点下不允许挂载子菜单或子按钮");
-            }
+        int menuType = dto.getMenuType();
+        String newPerm = StringUtils.trimToNull(dto.getPermCode());
+        validateMenuPayload(dto, menuType, newPerm);
+
+        // 二、前置条件：操作者身份、上级节点合法性及权限边界检查
+        LoginUser operator = requireOperator();
+        SysMenu parent = loadAndValidateParent(parentId);
+        if (!operator.isSuperAdmin()) {
+            assertNonSuperAdminCanSave(operator, newPerm, parent);
         }
 
+        // 三、核心写入（新增 / 更新分离）与后置动作
         if (dto.getId() == null) {
             SysMenu entity = new SysMenu();
             applyDtoToEntity(dto, parentId, entity);
             menuMapper.insert(entity);
-        } else {
-            SysMenu current = menuMapper.selectById(dto.getId());
-            if (current == null) {
-                throw new BizException("目标菜单节点不存在");
-            }
-            if (!operator.isSuperAdmin()) {
-                Set<String> myPerms = operator.getPermCodes() == null ? Collections.emptySet() : operator.getPermCodes();
-                String existingPerm = current.getPermCode();
-                if (existingPerm != null && !existingPerm.isBlank() && !myPerms.contains(existingPerm)) {
-                    throw new BizException("权限不足：禁止修改或停用您自身未拥有的权限节点 [" + existingPerm + "]");
-                }
-                Integer newStatus = dto.getStatusFlag() == null ? 1 : dto.getStatusFlag();
-                boolean structuralChange = !Objects.equals(current.getStatusFlag(), newStatus)
-                        || !Objects.equals(current.getParentId(), parentId)
-                        || !Objects.equals(current.getMenuType(), type);
-                if (structuralChange) {
-                    assertDescendantPermsOwned(current.getId(), myPerms);
-                }
-            }
-            if (current.getId().equals(parentId)) {
-                throw new BizException("上级菜单不能选择自身");
-            }
-            if (isDescendant(current.getId(), parentId)) {
-                throw new BizException("上级菜单不能选择当前节点的子菜单");
-            }
-            if (type == 3) {
-                long childCount = menuMapper.selectCount(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getParentId, current.getId()));
-                if (childCount > 0) {
-                    throw new BizException("该节点下仍存在 " + childCount + " 个子菜单或按钮，不允许修改为功能按钮类型");
-                }
-            }
-            String oldPerm = current.getPermCode();
-            Integer oldStatus = current.getStatusFlag();
-            Integer oldType = current.getMenuType();
-            Long oldParentId = current.getParentId();
+            return;
+        }
 
-            applyDtoToEntity(dto, parentId, current);
-            menuMapper.updateById(current);
+        SysMenu current = menuMapper.selectById(dto.getId());
+        if (current == null) {
+            throw new BizException("目标菜单节点不存在");
+        }
+        assertMenuUpdateAllowed(current, parentId, menuType, operator);
 
-            boolean permOrVisibilityChanged = !Objects.equals(oldPerm, current.getPermCode())
-                    || !Objects.equals(oldStatus, current.getStatusFlag())
-                    || !Objects.equals(oldType, current.getMenuType())
-                    || !Objects.equals(oldParentId, current.getParentId());
-            if (permOrVisibilityChanged) {
-                Set<Long> affectedMenuIds = collectMenuAndDescendantIds(current.getId());
-                kickAffectedUsersAfterCommit(affectedMenuIds, "系统菜单权限配置已变更，请重新登录加载最新权限");
-            }
+        String oldPerm = current.getPermCode();
+        Integer oldStatus = current.getStatusFlag();
+        Integer oldType = current.getMenuType();
+        Long oldParentId = current.getParentId();
+
+        applyDtoToEntity(dto, parentId, current);
+        menuMapper.updateById(current);
+
+        // 四、后置动作：影响鉴权或路由树拓扑的变更需在事务提交后踢出受影响在线会话
+        boolean permOrTopologyChanged = !Objects.equals(oldPerm, current.getPermCode())
+                || !Objects.equals(oldStatus, current.getStatusFlag())
+                || !Objects.equals(oldType, current.getMenuType())
+                || !Objects.equals(oldParentId, current.getParentId());
+        if (permOrTopologyChanged) {
+            Set<Long> affectedMenuIds = collectMenuAndDescendantIds(current.getId());
+            kickAffectedUsersAfterCommit(affectedMenuIds, "系统菜单权限配置已变更，请重新登录加载最新权限");
         }
     }
 
+    /**
+     * 删除无子节点的菜单或按钮权限，并在事务提交后踢出受影响在线会话（目标不存在时幂等返回）。
+     */
     @Transactional(rollbackFor = Exception.class)
     public void deleteMenu(Long id) {
+        // 一、加载目标（幂等兜底）与操作者校验
         SysMenu menu = menuMapper.selectById(id);
         if (menu == null) {
             return;
         }
-        LoginUser operator = SecurityContextUtils.getLoginUser();
-        if (operator == null) {
-            throw new BizException("当前未登录");
-        }
+        LoginUser operator = requireOperator();
+
+        // 二、前置条件：权限归属与无子节点保护
         if (!operator.isSuperAdmin()) {
-            String existingPerm = menu.getPermCode();
-            if (existingPerm != null && !existingPerm.isBlank()) {
-                Set<String> myPerms = operator.getPermCodes() == null ? Collections.emptySet() : operator.getPermCodes();
-                if (!myPerms.contains(existingPerm)) {
-                    throw new BizException("权限不足：禁止删除您自身未拥有的权限节点 [" + existingPerm + "]");
-                }
-            }
+            assertMenuNodeOwnedByOperator(menu, operator, null, "删除");
         }
         long childCount = menuMapper.selectCount(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getParentId, id));
         if (childCount > 0) {
             throw new BizException("该菜单下仍存在 " + childCount + " 个子节点或按钮权限，请先删除子节点");
         }
+
+        // 三、核心写入：删除节点并清理角色关联
         Set<Long> affectedRoleIds = roleMenuMapper.selectList(
                         new LambdaQueryWrapper<SysRoleMenu>().eq(SysRoleMenu::getMenuId, id))
                 .stream().map(SysRoleMenu::getRoleId).collect(Collectors.toSet());
-
         menuMapper.deleteById(id);
         roleMenuMapper.delete(new LambdaQueryWrapper<SysRoleMenu>().eq(SysRoleMenu::getMenuId, id));
 
+        // 四、后置动作
         kickUsersOfRolesAfterCommit(affectedRoleIds, "系统菜单权限已被调整，请重新登录加载最新权限");
+    }
+
+    /**
+     * 过滤掉祖先链路存在停用或缺失节点的菜单，防止父目录停用后其下级页面或按钮权限继续生效。
+     */
+    static List<SysMenu> filterWithEnabledAncestors(List<SysMenu> enabledMenus) {
+        if (enabledMenus == null || enabledMenus.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Map<Long, SysMenu> byId = new HashMap<>(enabledMenus.size());
+        for (SysMenu m : enabledMenus) {
+            byId.put(m.getId(), m);
+        }
+        return enabledMenus.stream().filter(m -> {
+            Long pid = m.getParentId();
+            int guard = 0;
+            while (pid != null && pid != 0L && guard++ < MAX_TREE_DEPTH) {
+                SysMenu parent = byId.get(pid);
+                if (parent == null) {
+                    return false;
+                }
+                pid = parent.getParentId();
+            }
+            return pid == null || pid == 0L;
+        }).toList();
+    }
+
+    private void validateMenuPayload(MenuSaveDTO dto, int menuType, String newPerm) {
+        if (menuType < 1 || menuType > 3) {
+            throw new BizException("菜单资源类型非法（仅支持 1-目录、2-页面菜单、3-功能按钮）");
+        }
+        if (menuType == 2 && (dto.getRoutePath() == null || dto.getRoutePath().isBlank())) {
+            throw new BizException("页面菜单必须配置路由地址（routePath）");
+        }
+        if (LoginUser.ALL_PERMISSION_WILDCARD.equals(newPerm)) {
+            throw new BizException("禁止在菜单节点中配置超级管理员通配权限码 [*:*:*]");
+        }
+    }
+
+    private SysMenu loadAndValidateParent(Long parentId) {
+        if (parentId == 0L) {
+            return null;
+        }
+        SysMenu parent = menuMapper.selectById(parentId);
+        if (parent == null) {
+            throw new BizException("所选上级菜单不存在");
+        }
+        if (Integer.valueOf(3).equals(parent.getMenuType())) {
+            throw new BizException("功能按钮节点下不允许挂载子菜单或子按钮");
+        }
+        return parent;
+    }
+
+    private void assertNonSuperAdminCanSave(LoginUser operator, String newPerm, SysMenu parent) {
+        Set<String> myPerms = safePerms(operator);
+        if (newPerm != null && !myPerms.contains(newPerm)) {
+            log.warn("拦截非超管配置未拥有菜单权限码: operator={}, permCode={}", operator.getUserAccount(), newPerm);
+            throw new BizException("权限不足：禁止配置您自身未拥有的权限标识 [" + newPerm + "]");
+        }
+        if (parent != null) {
+            assertMenuNodeOwnedByOperator(parent, operator, null, "挂载至上级");
+        }
+    }
+
+    private void assertMenuUpdateAllowed(SysMenu current, Long parentId, int menuType, LoginUser operator) {
+        if (!operator.isSuperAdmin()) {
+            Set<String> myPerms = safePerms(operator);
+            String existingPerm = StringUtils.trimToNull(current.getPermCode());
+            if (existingPerm != null && !myPerms.contains(existingPerm)) {
+                log.warn("拦截非超管修改未拥有菜单节点: operator={}, menuId={}, permCode={}",
+                        operator.getUserAccount(), current.getId(), existingPerm);
+                throw new BizException("权限不足：禁止修改或停用您自身未拥有的权限节点 [" + existingPerm + "]");
+            }
+            // 先校验后代权限覆盖性：防止非超管通过修改/隐藏/停用共享父目录（如“系统核心管理”）间接影响其他管理员的高权子菜单
+            assertAllDescendantsOwned(current.getId(), operator);
+            if (existingPerm == null) {
+                // 对无 permCode 的节点，仍需校验当前操作者确实持有该节点授权，避免越权篡改他人页面路由或空目录
+                Set<Long> grantedIds = loadGrantedMenuIds(operator.getUserId());
+                if (!grantedIds.contains(current.getId())) {
+                    throw new BizException("权限不足：禁止修改您自身未获授权的菜单节点 [" + current.getMenuName() + "]");
+                }
+            }
+        }
+        if (current.getId().equals(parentId)) {
+            throw new BizException("上级菜单不能选择自身");
+        }
+        if (isDescendant(current.getId(), parentId)) {
+            throw new BizException("上级菜单不能选择当前节点的子菜单");
+        }
+        if (menuType == 3) {
+            long childCount = menuMapper.selectCount(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getParentId, current.getId()));
+            if (childCount > 0) {
+                throw new BizException("该节点下仍存在 " + childCount + " 个子菜单或按钮，不允许修改为功能按钮类型");
+            }
+        }
+    }
+
+    /**
+     * 校验非超管是否拥有单个菜单节点：
+     * 1. 若节点声明了 permCode，以操作者会话 permCodes 为准（无需额外查表）；
+     * 2. 若节点无 permCode，则回查操作者有效角色绑定的菜单 ID 集合，堵住空权限码节点的越权修改/删除/挂载。
+     */
+    private void assertMenuNodeOwnedByOperator(
+            SysMenu node, LoginUser operator, Set<Long> cachedGrantedIds, String actionLabel) {
+        String permCode = StringUtils.trimToNull(node.getPermCode());
+        if (permCode != null) {
+            if (!safePerms(operator).contains(permCode)) {
+                log.warn("拦截非超管越权{}菜单节点: operator={}, menuId={}, permCode={}",
+                        actionLabel, operator.getUserAccount(), node.getId(), permCode);
+                throw new BizException("权限不足：禁止" + actionLabel + "您自身未拥有的权限节点 [" + permCode + "]");
+            }
+            return;
+        }
+        Set<Long> grantedIds = cachedGrantedIds != null ? cachedGrantedIds : loadGrantedMenuIds(operator.getUserId());
+        if (!grantedIds.contains(node.getId())) {
+            throw new BizException("权限不足：禁止" + actionLabel + "您自身未获授权的菜单节点 [" + node.getMenuName() + "]");
+        }
+    }
+
+    /**
+     * 校验目标节点下所有子孙节点均落在非超管自身权限范围内，
+     * 防止通过停用、隐藏（visibleFlag=0）、改路由或移动共享父目录间接破坏其他管理员的高权子菜单。
+     */
+    private void assertAllDescendantsOwned(Long rootId, LoginUser operator) {
+        List<SysMenu> all = menuMapper.selectList(new LambdaQueryWrapper<SysMenu>()
+                .select(SysMenu::getId, SysMenu::getParentId, SysMenu::getMenuName, SysMenu::getPermCode));
+        Map<Long, List<SysMenu>> childrenMap = new HashMap<>();
+        for (SysMenu m : all) {
+            childrenMap.computeIfAbsent(m.getParentId(), k -> new ArrayList<>()).add(m);
+        }
+        List<SysMenu> directKids = childrenMap.get(rootId);
+        if (directKids == null || directKids.isEmpty()) {
+            return;
+        }
+        Set<String> myPerms = safePerms(operator);
+        Set<Long> grantedIds = null;
+        Set<Long> visited = new HashSet<>();
+        List<SysMenu> stack = new ArrayList<>(directKids);
+        while (!stack.isEmpty()) {
+            SysMenu child = stack.remove(stack.size() - 1);
+            if (!visited.add(child.getId())) {
+                continue;
+            }
+            String perm = StringUtils.trimToNull(child.getPermCode());
+            if (perm != null) {
+                if (!myPerms.contains(perm)) {
+                    throw new BizException("权限不足：该菜单下包含您未拥有的子权限节点 [" + perm + "]，禁止修改状态、可见性或调整层级");
+                }
+            } else {
+                if (grantedIds == null) {
+                    grantedIds = loadGrantedMenuIds(operator.getUserId());
+                }
+                if (!grantedIds.contains(child.getId())) {
+                    throw new BizException("权限不足：该菜单下包含您未获授权的子菜单节点 [" + child.getMenuName() + "]，禁止修改");
+                }
+            }
+            List<SysMenu> nextKids = childrenMap.get(child.getId());
+            if (nextKids != null) {
+                stack.addAll(nextKids);
+            }
+        }
+    }
+
+    private List<SysMenu> filterMenusVisibleToOperator(List<SysMenu> allMenus, LoginUser operator) {
+        Set<String> myPerms = safePerms(operator);
+        Set<Long> grantedMenuIds = loadGrantedMenuIds(operator.getUserId());
+        Set<Long> ownedIds = new HashSet<>();
+        for (SysMenu menu : allMenus) {
+            String perm = StringUtils.trimToNull(menu.getPermCode());
+            if ((perm != null && myPerms.contains(perm)) || grantedMenuIds.contains(menu.getId())) {
+                ownedIds.add(menu.getId());
+            }
+        }
+        if (ownedIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Set<Long> visibleIds = expandWithAncestors(allMenus, ownedIds);
+        return allMenus.stream().filter(m -> visibleIds.contains(m.getId())).toList();
+    }
+
+    /** 补齐已命中节点的祖先目录/菜单 ID，避免树形结构断链或孤儿节点被提升为顶层 */
+    private Set<Long> expandWithAncestors(List<SysMenu> allMenus, Set<Long> seedIds) {
+        Map<Long, SysMenu> byId = new HashMap<>(allMenus.size());
+        for (SysMenu m : allMenus) {
+            byId.put(m.getId(), m);
+        }
+        Set<Long> result = new HashSet<>(seedIds);
+        for (Long id : seedIds) {
+            SysMenu cur = byId.get(id);
+            int guard = 0;
+            while (cur != null && cur.getParentId() != null && cur.getParentId() != 0L && guard++ < MAX_TREE_DEPTH) {
+                result.add(cur.getParentId());
+                cur = byId.get(cur.getParentId());
+            }
+        }
+        return result;
     }
 
     private Set<Long> collectMenuAndDescendantIds(Long rootId) {
@@ -283,39 +438,6 @@ public class SysMenuService {
             }
         }
         return result;
-    }
-
-    /**
-     * 校验非超管对目录/父菜单执行停用、改类型或移动层级时，其所有子孙节点的权限标识均在操作者自身权限集合内，
-     * 防止通过停用/移动无 permCode 的父目录间接禁用高权子菜单或按钮。
-     */
-    private void assertDescendantPermsOwned(Long rootId, Set<String> myPerms) {
-        List<SysMenu> all = menuMapper.selectList(new LambdaQueryWrapper<SysMenu>()
-                .select(SysMenu::getId, SysMenu::getParentId, SysMenu::getPermCode));
-        Map<Long, List<SysMenu>> childrenMap = new HashMap<>();
-        for (SysMenu m : all) {
-            childrenMap.computeIfAbsent(m.getParentId(), k -> new ArrayList<>()).add(m);
-        }
-        Set<Long> visited = new HashSet<>();
-        List<SysMenu> stack = new ArrayList<>();
-        List<SysMenu> directKids = childrenMap.get(rootId);
-        if (directKids != null) {
-            stack.addAll(directKids);
-        }
-        while (!stack.isEmpty()) {
-            SysMenu child = stack.remove(stack.size() - 1);
-            if (!visited.add(child.getId())) {
-                continue;
-            }
-            String perm = child.getPermCode();
-            if (perm != null && !perm.isBlank() && !myPerms.contains(perm)) {
-                throw new BizException("权限不足：该菜单下包含您未拥有的子权限节点 [" + perm + "]，禁止修改状态或调整层级");
-            }
-            List<SysMenu> nextKids = childrenMap.get(child.getId());
-            if (nextKids != null) {
-                stack.addAll(nextKids);
-            }
-        }
     }
 
     private void kickAffectedUsersAfterCommit(Set<Long> menuIds, String reason) {
@@ -344,6 +466,9 @@ public class SysMenuService {
     }
 
     private Set<Long> loadGrantedMenuIds(Long userId) {
+        if (userId == null) {
+            return Collections.emptySet();
+        }
         List<SysUserRole> userRoles = userRoleMapper.selectList(
                 new LambdaQueryWrapper<SysUserRole>().eq(SysUserRole::getUserId, userId));
         if (userRoles.isEmpty()) {
@@ -373,7 +498,7 @@ public class SysMenuService {
         }
         Long cursor = candidateParentId;
         int guard = 0;
-        while (cursor != null && cursor != 0L && guard++ < 32) {
+        while (cursor != null && cursor != 0L && guard++ < MAX_TREE_DEPTH) {
             if (ancestorId.equals(cursor)) {
                 return true;
             }
@@ -397,6 +522,18 @@ public class SysMenuService {
             }
         }
         return cleaned;
+    }
+
+    private LoginUser requireOperator() {
+        LoginUser operator = SecurityContextUtils.getLoginUser();
+        if (operator == null) {
+            throw new BizException("当前未登录");
+        }
+        return operator;
+    }
+
+    private static Set<String> safePerms(LoginUser operator) {
+        return operator.getPermCodes() == null ? Collections.emptySet() : operator.getPermCodes();
     }
 
     private void applyDtoToEntity(MenuSaveDTO dto, Long parentId, SysMenu entity) {

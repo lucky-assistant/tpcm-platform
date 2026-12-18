@@ -29,6 +29,8 @@ import com.acjs.tpcm.system.domain.vo.UserVO;
 import com.acjs.tpcm.system.mapper.SysRoleMapper;
 import com.acjs.tpcm.system.mapper.SysUserMapper;
 import com.acjs.tpcm.system.mapper.SysUserRoleMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -44,16 +46,23 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 系统用户管理核心业务服务
+ * 系统用户管理核心业务服务。
  * <p>
- * 负责用户账号维护、组织部门归属、行级数据权限过滤、角色绑定与纵向越权拦截、
- * 管理员重置密码/解锁/强制下线以及个人资料维护。
+ * 三层权限分级与防越权不变量（Fail-Closed）：
+ * 1. L0 内置创世超管（{@code admin}）：全站唯一最高权，可见并管理全部自定义超管与普通管理员，
+ *    唯一可分配 {@code super_admin} 角色；{@code admin} 自身账号受不可变保护，任何管理员均不可在用户管理中改权、停用、重置密码、踢下线或删除；
+ * 2. L1 自定义超管（持有 {@code super_admin} 但非 {@code admin}）：仅可见并管理自身基础信息与普通管理员/用户，
+ *    严禁查看或操作创世超管及其他自定义超管，禁止修改自身角色或对外分配 {@code super_admin}；
+ * 3. L2 普通管理员（含三员与自定义管理员）：仅可操作数据范围与角色权限均不超过自身上限的账号，
+ *    无论是否具备 {@code sys:user:assign-role} 权限均禁止通过改密/删号/编辑操纵更高权限账号，且禁止修改自身角色或重置自身密码。
  * </p>
  */
 @Service
 public class SysUserService {
 
-    public static final String BUILTIN_ADMIN_ACCOUNT = "admin";
+    private static final Logger log = LoggerFactory.getLogger(SysUserService.class);
+
+    public static final String BUILTIN_ADMIN_ACCOUNT = LoginUser.BUILTIN_SUPER_ADMIN_ACCOUNT;
     public static final String BUILTIN_SYSADMIN_ACCOUNT = "sysadmin";
     public static final String BUILTIN_SECADMIN_ACCOUNT = "secadmin";
     public static final String BUILTIN_AUDADMIN_ACCOUNT = "audadmin";
@@ -155,19 +164,17 @@ public class SysUserService {
     /**
      * 新增或更新系统用户并同步角色绑定关系。
      * <p>
-     * 权限与安全约束：
-     * 1. 所属部门全局必填，目标部门须存在、处于启用态（编辑未改部门兼容历史停用部门）且落在操作者数据权限范围内；
-     * 2. 分配或变更角色统一由权限码 {@code sys:user:assign-role} 控制，无该权限时新增默认空角色、编辑不改原角色；
-     * 3. 仅内置 {@code admin} 可创建/管理超管账号或分配 {@code super_admin} 角色；非超管不允许修改自身角色；
-     * 4. 副作用：停用账号、调整所属部门或变更角色后，在事务提交后踢出目标用户的全部在线会话。
+     * 流程按“参数归一化 -> 目标权限前置校验 -> 部门与角色边界校验 -> 核心写入 -> 提交后会话失效”组织，
+     * 保证任何越权请求在触碰部门/角色表前即被拦截。
      * </p>
      *
      * @return 保存后的用户主键 ID
      */
     @Transactional(rollbackFor = Exception.class)
     public Long saveUser(UserSaveDTO dto) {
-        // 一、参数归一化与前置校验
+        // 一、参数归一化与操作者加载
         String account = dto.getUserAccount().trim().toLowerCase(Locale.ROOT);
+        LoginUser operator = requireOperator();
         SysUser currentTarget = null;
         if (dto.getId() != null) {
             currentTarget = userMapper.selectById(dto.getId());
@@ -175,44 +182,32 @@ public class SysUserService {
                 throw new BizException("目标用户不存在");
             }
         }
-        boolean deptChangedOrCreate = (currentTarget == null) || !Objects.equals(currentTarget.getDeptId(), dto.getDeptId());
-        validateTargetDept(dto.getDeptId(), deptChangedOrCreate);
-        assertDeptInDataScope(dto.getDeptId(), currentTarget == null, dto.getId());
 
+        // 二、前置条件：优先拦截目标用户越权与内置账号保护，避免先暴露部门或角色存在性
         Long superAdminRoleId = findSuperAdminRoleId();
-        LoginUser operator = SecurityContextUtils.getLoginUser();
-        Set<Long> oldRoleIds = currentTarget != null ? loadUserRoleIds(currentTarget.getId()) : Collections.emptySet();
-        List<Long> cleanedRoleIds;
-        if (!hasAssignRolePerm(operator)) {
-            if (currentTarget == null) {
-                if (dto.getRoleIds() != null && !dto.getRoleIds().isEmpty()) {
-                    throw new BizException("权限不足：缺少分配用户角色权限 [" + PERM_ASSIGN_ROLE + "]，新建用户时不允许分配角色");
-                }
-                cleanedRoleIds = Collections.emptyList();
-            } else {
-                if (dto.getRoleIds() != null) {
-                    Set<Long> reqRoleIds = dto.getRoleIds().stream().filter(Objects::nonNull).collect(Collectors.toSet());
-                    if (!oldRoleIds.equals(reqRoleIds)) {
-                        throw new BizException("权限不足：缺少分配用户角色权限 [" + PERM_ASSIGN_ROLE + "]，不允许变更用户角色");
-                    }
-                }
-                // 无赋权权限且角色未变更时跳过角色覆写，允许正常维护用户基础信息
-                cleanedRoleIds = null;
-            }
-        } else {
-            cleanedRoleIds = normalizeAndValidateRoles(dto.getRoleIds(), oldRoleIds, superAdminRoleId);
+        Set<Long> oldRoleIds = Collections.emptySet();
+        if (currentTarget != null) {
+            oldRoleIds = loadUserRoleIds(currentTarget.getId());
+            assertCanManageTargetUser(currentTarget, oldRoleIds, superAdminRoleId, operator);
+            assertUserUpdatePreconditions(dto, account, currentTarget, operator);
         }
 
-        // 二、核心写入（新增 / 更新分离）
+        boolean deptChangedOrCreate = (currentTarget == null) || !Objects.equals(currentTarget.getDeptId(), dto.getDeptId());
+        validateTargetDept(dto.getDeptId(), deptChangedOrCreate);
+        assertDeptInDataScope(dto.getDeptId(), currentTarget == null, dto.getId(), operator);
+
+        List<Long> cleanedRoleIds = resolveTargetRolesForSave(
+                dto.getRoleIds(), currentTarget, oldRoleIds, superAdminRoleId, operator);
+
+        // 三、核心写入（新增 / 更新分离 + 角色绑定同步）
         SaveUserOutcome outcome;
         if (currentTarget == null) {
             SysUser existing = findUserByAccount(account);
             outcome = createUser(dto, account, existing);
         } else {
-            outcome = updateUser(dto, account, currentTarget, superAdminRoleId);
+            outcome = updateUser(dto, currentTarget);
         }
 
-        // 三、同步角色关联与事务提交后副作用
         String kickReason = outcome.kickReason();
         if (cleanedRoleIds != null) {
             boolean roleChanged = syncUserRoles(outcome.userId(), account, currentTarget != null, oldRoleIds, cleanedRoleIds);
@@ -220,6 +215,8 @@ public class SysUserService {
                 kickReason = "您的角色权限已变更，请重新登录加载最新权限";
             }
         }
+
+        // 四、后置动作：停用账号、变更部门或角色后，在事务提交后踢出全部在线会话
         if (kickReason != null) {
             kickUserSessionsAfterCommit(outcome.userId(), kickReason);
         }
@@ -227,10 +224,7 @@ public class SysUserService {
     }
 
     /**
-     * 逻辑删除用户并清理其角色绑定，在事务提交后踢出全部在线会话。
-     * <p>
-     * 约束：内置受保护账号及当前登录人自身账号不允许删除；目标用户须落在操作者管理权限内。
-     * </p>
+     * 逻辑删除用户并清理其角色绑定，在事务提交后踢出全部在线会话（目标不存在时幂等返回）。
      */
     @Transactional(rollbackFor = Exception.class)
     public void deleteUser(Long userId) {
@@ -241,10 +235,11 @@ public class SysUserService {
         if (isBuiltinProtectedAccount(user.getUserAccount())) {
             throw new BizException("系统内置账号 [" + user.getUserAccount() + "] 受保护，不可删除");
         }
-        assertCanManageTargetUser(user, findSuperAdminRoleId());
-        if (userId.equals(SecurityContextUtils.getCurrentUserId())) {
+        LoginUser operator = requireOperator();
+        if (userId.equals(operator.getUserId())) {
             throw new BizException("不允许删除当前正在登录的自身账号");
         }
+        assertCanManageTargetUser(user, loadUserRoleIds(user.getId()), findSuperAdminRoleId(), operator);
 
         userMapper.deleteById(userId);
         userRoleMapper.delete(new LambdaQueryWrapper<SysUserRole>().eq(SysUserRole::getUserId, userId));
@@ -256,19 +251,27 @@ public class SysUserService {
      */
     @Transactional(rollbackFor = Exception.class)
     public void resetUserPassword(UserResetPwdDTO dto) {
+        // 一、前置条件：加载目标并校验分级权限，严禁重置创世超管或自身密码
         SysUser user = userMapper.selectById(dto.getUserId());
         if (user == null) {
             throw new BizException("用户不存在");
         }
-        assertCanManageTargetUser(user, findSuperAdminRoleId());
+        LoginUser operator = requireOperator();
         if (BUILTIN_ADMIN_ACCOUNT.equalsIgnoreCase(user.getUserAccount())) {
             throw new BizException("系统内置超级管理员账号不允许在用户管理中重置密码，请通过个人中心修改");
         }
+        if (user.getId().equals(operator.getUserId())) {
+            throw new BizException("不允许在用户管理中重置自身密码，请通过个人中心修改");
+        }
+        assertCanManageTargetUser(user, loadUserRoleIds(user.getId()), findSuperAdminRoleId(), operator);
+
         String defaultPlainPwd = configService.getValue(SysConfigService.KEY_PWD_DEFAULT_INIT, "Trust@14723");
         validatePasswordComplexity(defaultPlainPwd, user.getUserAccount());
 
+        // 二、核心写入
         String newSalt = DigestUtils.generateSaltHex();
         String newHash = DigestUtils.hashPasswordSm3(defaultPlainPwd, newSalt);
+        LocalDateTime now = LocalDateTime.now();
 
         userMapper.update(null, new LambdaUpdateWrapper<SysUser>()
                 .eq(SysUser::getId, user.getId())
@@ -276,10 +279,11 @@ public class SysUserService {
                 .set(SysUser::getPasswordHash, newHash)
                 .set(SysUser::getPwdErrorCount, 0)
                 .set(SysUser::getLockExpireTime, null)
-                .set(SysUser::getPwdUpdateTime, LocalDateTime.now())
+                .set(SysUser::getPwdUpdateTime, now)
                 .set(SysUser::getPwdResetFlag, 1)
-                .set(SysUser::getUpdateTime, LocalDateTime.now()));
+                .set(SysUser::getUpdateTime, now));
 
+        // 三、后置动作
         clearPwdErrorCounterQuietly(user.getId());
         kickUserSessionsAfterCommit(user.getId(), "管理员已将您的登录密码重置为系统默认初始密码，请重新登录并修改密码");
     }
@@ -293,7 +297,9 @@ public class SysUserService {
         if (user == null) {
             throw new BizException("用户不存在");
         }
-        assertCanManageTargetUser(user, findSuperAdminRoleId());
+        LoginUser operator = requireOperator();
+        assertCanManageTargetUser(user, loadUserRoleIds(user.getId()), findSuperAdminRoleId(), operator);
+
         userMapper.update(null, new LambdaUpdateWrapper<SysUser>()
                 .eq(SysUser::getId, userId)
                 .set(SysUser::getPwdErrorCount, 0)
@@ -308,7 +314,8 @@ public class SysUserService {
      * @return 实际踢出的在线会话数
      */
     public int forceKickUser(Long userId) {
-        if (userId.equals(SecurityContextUtils.getCurrentUserId())) {
+        LoginUser operator = requireOperator();
+        if (userId.equals(operator.getUserId())) {
             throw new BizException("不能在用户列表中强制踢出自己，请使用右上角退出登录");
         }
         SysUser target = userMapper.selectById(userId);
@@ -318,7 +325,7 @@ public class SysUserService {
         if (BUILTIN_ADMIN_ACCOUNT.equalsIgnoreCase(target.getUserAccount())) {
             throw new BizException("系统内置超级管理员账号不允许强制下线");
         }
-        assertCanManageTargetUser(target, findSuperAdminRoleId());
+        assertCanManageTargetUser(target, loadUserRoleIds(target.getId()), findSuperAdminRoleId(), operator);
         return tokenSessionManager.kickUserSessions(userId, "您已被系统管理员强制下线");
     }
 
@@ -354,7 +361,55 @@ public class SysUserService {
     private record SaveUserOutcome(Long userId, String kickReason) {
     }
 
-    private List<Long> normalizeAndValidateRoles(List<Long> rawRoleIds, Set<Long> oldRoleIds, Long superAdminRoleId) {
+    /**
+     * 解析并校验本次保存操作允许写入的角色集合（返回 {@code null} 表示不修改原有角色关联）。
+     * <p>
+     * 不变量：
+     * 1. 无 {@code sys:user:assign-role} 权限时，新增必须空角色，编辑禁止变更原角色；
+     * 2. 编辑当前登录人自身账号时（含 L1 自定义超管与 L2 普通管理员），一律禁止变更自身角色，
+     *    若前端回传原角色集合未改动则静默跳过角色同步，防止误触发“分配 super_admin”拦截或自我提权/降权。
+     * </p>
+     */
+    private List<Long> resolveTargetRolesForSave(
+            List<Long> rawRoleIds,
+            SysUser currentTarget,
+            Set<Long> oldRoleIds,
+            Long superAdminRoleId,
+            LoginUser operator) {
+        boolean isEdit = currentTarget != null;
+        boolean isSelf = isEdit && Objects.equals(currentTarget.getId(), operator.getUserId());
+
+        if (isSelf) {
+            if (rawRoleIds != null) {
+                Set<Long> reqRoleIds = rawRoleIds.stream().filter(Objects::nonNull).collect(Collectors.toSet());
+                if (!oldRoleIds.equals(reqRoleIds)) {
+                    throw new BizException("权限不足：不允许修改当前登录账号自身的角色列表");
+                }
+            }
+            return null;
+        }
+
+        if (!hasAssignRolePerm(operator)) {
+            if (!isEdit) {
+                if (rawRoleIds != null && !rawRoleIds.isEmpty()) {
+                    throw new BizException("权限不足：缺少分配用户角色权限 [" + PERM_ASSIGN_ROLE + "]，新建用户时不允许分配角色");
+                }
+                return Collections.emptyList();
+            }
+            if (rawRoleIds != null) {
+                Set<Long> reqRoleIds = rawRoleIds.stream().filter(Objects::nonNull).collect(Collectors.toSet());
+                if (!oldRoleIds.equals(reqRoleIds)) {
+                    throw new BizException("权限不足：缺少分配用户角色权限 [" + PERM_ASSIGN_ROLE + "]，不允许变更用户角色");
+                }
+            }
+            return null;
+        }
+
+        return normalizeAndValidateRoles(rawRoleIds, oldRoleIds, superAdminRoleId, operator);
+    }
+
+    private List<Long> normalizeAndValidateRoles(
+            List<Long> rawRoleIds, Set<Long> oldRoleIds, Long superAdminRoleId, LoginUser operator) {
         if (rawRoleIds == null) {
             return null;
         }
@@ -363,8 +418,25 @@ public class SysUserService {
         if (superAdminRoleId != null && cleaned.contains(superAdminRoleId)) {
             cleaned = List.of(superAdminRoleId);
         }
-        validateRolesAssignable(cleaned, oldRoleIds, superAdminRoleId);
+        validateRolesAssignable(cleaned, oldRoleIds, superAdminRoleId, operator);
         return cleaned;
+    }
+
+    private void assertUserUpdatePreconditions(UserSaveDTO dto, String account, SysUser current, LoginUser operator) {
+        if (BUILTIN_ADMIN_ACCOUNT.equalsIgnoreCase(current.getUserAccount())) {
+            throw new BizException("系统内置超级管理员账号受保护，请通过个人中心维护个人资料与密码");
+        }
+        if (!current.getUserAccount().equalsIgnoreCase(account)) {
+            throw new BizException("登录账号创建后不允许修改");
+        }
+        if (isBuiltinProtectedAccount(current.getUserAccount())
+                && dto.getStatusFlag() != null && !Integer.valueOf(1).equals(dto.getStatusFlag())) {
+            throw new BizException("系统内置账号 [" + current.getUserAccount() + "] 不允许停用");
+        }
+        if (current.getId().equals(operator.getUserId())
+                && dto.getStatusFlag() != null && !Integer.valueOf(1).equals(dto.getStatusFlag())) {
+            throw new BizException("不允许停用当前正在登录的自身账号");
+        }
     }
 
     private SaveUserOutcome createUser(UserSaveDTO dto, String account, SysUser existing) {
@@ -404,24 +476,7 @@ public class SysUserService {
         return new SaveUserOutcome(user.getId(), null);
     }
 
-    private SaveUserOutcome updateUser(UserSaveDTO dto, String account, SysUser current, Long superAdminRoleId) {
-        assertCanManageTargetUser(current, superAdminRoleId);
-        if (!current.getUserAccount().equalsIgnoreCase(account)) {
-            throw new BizException("登录账号创建后不允许修改");
-        }
-        if (BUILTIN_ADMIN_ACCOUNT.equalsIgnoreCase(current.getUserAccount())) {
-            throw new BizException("系统内置超级管理员账号受保护，请通过个人中心维护个人资料与密码");
-        }
-        if (isBuiltinProtectedAccount(current.getUserAccount())
-                && dto.getStatusFlag() != null && !Integer.valueOf(1).equals(dto.getStatusFlag())) {
-            throw new BizException("系统内置账号 [" + current.getUserAccount() + "] 不允许停用");
-        }
-        Long currentUserId = SecurityContextUtils.getCurrentUserId();
-        if (current.getId().equals(currentUserId)
-                && dto.getStatusFlag() != null && !Integer.valueOf(1).equals(dto.getStatusFlag())) {
-            throw new BizException("不允许停用当前正在登录的自身账号");
-        }
-
+    private SaveUserOutcome updateUser(UserSaveDTO dto, SysUser current) {
         boolean deptChanged = !Objects.equals(current.getDeptId(), dto.getDeptId());
         current.setDeptId(dto.getDeptId());
         current.setUserName(dto.getUserName().trim());
@@ -447,11 +502,6 @@ public class SysUserService {
             Set<Long> oldRoleIds,
             List<Long> cleanedRoleIds) {
         boolean roleChanged = isEdit && !oldRoleIds.equals(new HashSet<>(cleanedRoleIds));
-        LoginUser operator = SecurityContextUtils.getLoginUser();
-        if (roleChanged && operator != null && !operator.isSuperAdmin()
-                && Objects.equals(targetUserId, operator.getUserId())) {
-            throw new BizException("权限不足：非超级管理员不允许修改自身的角色列表");
-        }
         if (isEdit && isBuiltinProtectedAccount(targetAccount)) {
             String requiredRoleCode = BUILTIN_ACCOUNT_REQUIRED_ROLE.get(targetAccount.toLowerCase(Locale.ROOT));
             if (requiredRoleCode != null) {
@@ -474,10 +524,6 @@ public class SysUserService {
         return roleChanged;
     }
 
-    private static boolean isBuiltinAdmin(LoginUser operator) {
-        return operator != null && BUILTIN_ADMIN_ACCOUNT.equalsIgnoreCase(operator.getUserAccount());
-    }
-
     private static boolean hasAssignRolePerm(LoginUser operator) {
         if (operator == null) {
             return false;
@@ -490,36 +536,50 @@ public class SysUserService {
     }
 
     /**
-     * 校验操作者对目标用户具备行级数据权限且不构成纵向越权。
+     * 校验操作者对目标用户具备分级管理权与行级数据权限（L0 / L1 / L2 完整隔离，杜绝纵向与横向越权）。
+     * <p>
+     * 规则矩阵：
+     * - 目标为 L0 创世超管（admin）：仅 L0 可通过前置（实际写操作由各业务方法进一步拒绝，仅个人中心可维护）；
+     * - 目标为 L1 自定义超管：L0 可管理；L1 仅可管理自身（不可删/停/踢/改密/改角色），严禁操作其他自定义超管；L2 一律拒绝；
+     * - 目标为 L2 普通管理员/用户：L0/L1 可管理；L2 不可操作其他内置账号，且目标持有的全部角色必须落在操作者自身权限上限内
+     *   （无论操作者是否拥有 {@code sys:user:assign-role}，防止低权管理员通过重置密码接管高权自定义管理员账号）。
+     * </p>
      */
-    private void assertCanManageTargetUser(SysUser target, Long superAdminRoleId) {
-        LoginUser operator = SecurityContextUtils.getLoginUser();
-        if (operator == null) {
-            throw new BizException("当前未登录");
-        }
-        Set<Long> targetRoleIds = loadUserRoleIds(target.getId());
-        boolean targetIsSuperAdmin = BUILTIN_ADMIN_ACCOUNT.equalsIgnoreCase(target.getUserAccount())
+    private void assertCanManageTargetUser(
+            SysUser target, Set<Long> targetRoleIds, Long superAdminRoleId, LoginUser operator) {
+        boolean isSelf = Objects.equals(target.getId(), operator.getUserId());
+        boolean targetIsGenesisAdmin = BUILTIN_ADMIN_ACCOUNT.equalsIgnoreCase(target.getUserAccount());
+        boolean targetIsSuperAdmin = targetIsGenesisAdmin
                 || (superAdminRoleId != null && targetRoleIds.contains(superAdminRoleId));
-        if (targetIsSuperAdmin && !isBuiltinAdmin(operator)) {
-            throw new BizException("权限不足：仅系统内置超级管理员允许操作超级管理员账号");
+
+        if (targetIsGenesisAdmin) {
+            if (!operator.isBuiltinSuperAdmin()) {
+                log.warn("拦截越权操作创世超管账号: operator={}, target={}", operator.getUserAccount(), target.getUserAccount());
+                throw new BizException("权限不足：仅系统内置超级管理员允许操作超级管理员账号");
+            }
+            return;
         }
+
+        if (targetIsSuperAdmin) {
+            if (operator.isBuiltinSuperAdmin()) {
+                return;
+            }
+            if (operator.isCustomSuperAdmin() && isSelf) {
+                return;
+            }
+            log.warn("拦截越权操作其他自定义超管账号: operator={}, target={}", operator.getUserAccount(), target.getUserAccount());
+            throw new BizException("权限不足：仅系统内置超级管理员允许操作其他超级管理员账号");
+        }
+
         if (!operator.isSuperAdmin()) {
-            if (isBuiltinProtectedAccount(target.getUserAccount())
-                    && !Objects.equals(target.getId(), operator.getUserId())) {
+            if (isBuiltinProtectedAccount(target.getUserAccount()) && !isSelf) {
                 throw new BizException("权限不足：系统内置账号 [" + target.getUserAccount() + "] 仅超级管理员可维护");
             }
-            if (!Objects.equals(target.getId(), operator.getUserId()) && !targetRoleIds.isEmpty()) {
+            if (!isSelf && !targetRoleIds.isEmpty()) {
                 List<SysRole> targetRoles = roleMapper.selectList(
                         new LambdaQueryWrapper<SysRole>().in(SysRole::getId, targetRoleIds));
-                boolean canAssignRole = hasAssignRolePerm(operator);
-                Set<String> operatorRoles = operator.getRoleCodes() == null ? Collections.emptySet() : operator.getRoleCodes();
                 for (SysRole role : targetRoles) {
-                    if (canAssignRole) {
-                        rolePermService.assertRoleAssignableToUser(role, operator);
-                    } else if (Integer.valueOf(1).equals(role.getBuiltinFlag())
-                            && (role.getRoleCode() == null || !operatorRoles.contains(role.getRoleCode()))) {
-                        throw new BizException("权限不足：无权操作持有内置角色 [" + role.getRoleName() + "] 的账号");
-                    }
+                    rolePermService.assertRoleAssignableToUser(role, operator);
                 }
             }
         }
@@ -540,11 +600,7 @@ public class SysUserService {
         }
     }
 
-    private void assertDeptInDataScope(Long targetDeptId, boolean isCreate, Long targetUserId) {
-        LoginUser operator = SecurityContextUtils.getLoginUser();
-        if (operator == null) {
-            throw new BizException("当前未登录");
-        }
+    private void assertDeptInDataScope(Long targetDeptId, boolean isCreate, Long targetUserId, LoginUser operator) {
         if (operator.isSuperAdmin() || operator.isDataScopeAll()) {
             return;
         }
@@ -581,15 +637,12 @@ public class SysUserService {
         }
     }
 
-    private void validateRolesAssignable(List<Long> roleIds, Set<Long> oldRoleIds, Long superAdminRoleId) {
+    private void validateRolesAssignable(
+            List<Long> roleIds, Set<Long> oldRoleIds, Long superAdminRoleId, LoginUser operator) {
         if (roleIds.isEmpty()) {
             return;
         }
-        LoginUser operator = SecurityContextUtils.getLoginUser();
-        if (operator == null) {
-            throw new BizException("当前未登录");
-        }
-        if (!isBuiltinAdmin(operator)
+        if (!operator.isBuiltinSuperAdmin()
                 && superAdminRoleId != null && roleIds.contains(superAdminRoleId)) {
             throw new BizException("权限不足：仅系统内置超级管理员允许分配超级管理员角色");
         }
@@ -606,6 +659,14 @@ public class SysUserService {
                 rolePermService.assertRoleAssignableToUser(role, operator);
             }
         }
+    }
+
+    private LoginUser requireOperator() {
+        LoginUser operator = SecurityContextUtils.getLoginUser();
+        if (operator == null) {
+            throw new BizException("当前未登录");
+        }
+        return operator;
     }
 
     /** 按唯一索引列 user_account（结合逻辑删除）查询用户 */
@@ -635,7 +696,8 @@ public class SysUserService {
         if (redisUtils != null) {
             try {
                 redisUtils.delete(AuthService.PWD_ERR_COUNTER_PREFIX + userId);
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                log.warn("清理用户密码错误计数缓存失败（不影响主事务）: userId={}", userId, ex);
             }
         }
     }
@@ -656,9 +718,9 @@ public class SysUserService {
             Set<Long> deptAndChildren = deptService.listDeptAndDescendantIds(query.getDeptId());
             wrapper.in(SysUser::getDeptId, deptAndChildren);
         }
-        // 非内置 admin 查询/导出用户时隐藏内置 admin 及其他超管账号（常规超管保留本账号可见，但仍不可修改/赋权）
+        // 非 L0 创世超管查询/导出用户时隐藏创世 admin 及其他自定义超管（L1 自定义超管保留自身可见）
         LoginUser operator = SecurityContextUtils.getLoginUser();
-        if (operator != null && !isBuiltinAdmin(operator)) {
+        if (operator != null && !operator.isBuiltinSuperAdmin()) {
             wrapper.ne(SysUser::getUserAccount, BUILTIN_ADMIN_ACCOUNT);
             Long superAdminRoleId = findSuperAdminRoleId();
             if (superAdminRoleId != null) {
@@ -668,7 +730,7 @@ public class SysUserService {
                         .stream()
                         .map(SysUserRole::getUserId)
                         .collect(Collectors.toSet());
-                if (operator.isSuperAdmin() && operator.getUserId() != null) {
+                if (operator.isCustomSuperAdmin() && operator.getUserId() != null) {
                     superAdminUserIds.remove(operator.getUserId());
                 }
                 if (!superAdminUserIds.isEmpty()) {

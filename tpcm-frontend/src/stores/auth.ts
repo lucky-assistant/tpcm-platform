@@ -21,6 +21,14 @@ export const useAuthStore = defineStore('tpcm-auth', () => {
 
   const isLoggedIn = computed(() => Boolean(token.value))
   const isSuperAdmin = computed(() => Boolean(userInfo.value?.superAdmin))
+  const isBuiltinSuperAdmin = computed(() => Boolean(userInfo.value?.builtinSuperAdmin))
+  const isSecurityGrantAdmin = computed(() => Boolean(userInfo.value?.securityGrantAdmin))
+  const isDataScopeAll = computed(
+    () => Boolean(userInfo.value?.superAdmin || userInfo.value?.dataScopeAll)
+  )
+  const dataScopeDeptIdSet = computed<Set<string>>(
+    () => new Set((userInfo.value?.dataScopeDeptIds || []).map(String))
+  )
   const passwordChangeRequired = computed(() => Boolean(userInfo.value?.passwordChangeRequired))
   const siteName = computed(
     () => userInfo.value?.siteName || publicSiteName.value || '可信管理平台'
@@ -146,6 +154,10 @@ export const useAuthStore = defineStore('tpcm-auth', () => {
     dynamicRoutesReady,
     isLoggedIn,
     isSuperAdmin,
+    isBuiltinSuperAdmin,
+    isSecurityGrantAdmin,
+    isDataScopeAll,
+    dataScopeDeptIdSet,
     passwordChangeRequired,
     siteName,
     menus,

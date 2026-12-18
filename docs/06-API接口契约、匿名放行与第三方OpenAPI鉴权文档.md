@@ -261,23 +261,28 @@ X-Signature = HMAC_SM3_HEX(AppSecret, CanonicalString)
 | **认证与个人中心** | `GET /tpcm/auth/captcha` | `@AnonymousAccess` | 获取算术图形验证码与服务端国密 SM2 公钥 |
 | | `GET /tpcm/auth/public-key` | `@AnonymousAccess` | 单独获取服务端国密 SM2 公钥 |
 | | `POST /tpcm/auth/login` | `@AnonymousAccess` | 账号密码 SM2 密文登录并签发单 Token |
-| | `GET /tpcm/auth/me` | 登录态 | 获取当前登录人资料、角色码与权限码集合 |
+| | `GET /tpcm/auth/me` | 登录态 | 获取当前登录人资料、分层身份标识、数据权限范围、角色/权限码与动态菜单树 |
 | | `POST /tpcm/auth/change-password` | 登录态（含 `4011` 受限态） | 个人修改密码（同步解除强制改密锁定） |
 | | `PUT /tpcm/auth/profile` | 登录态 | 修改个人姓名、手机、邮箱、头像 |
 | | `POST /tpcm/auth/logout` | 登录态 | 主动注销销毁单 Token 并关闭 SSE |
 | **SSE 实时通道** | `GET /tpcm/sse/connect` | 登录态（Header 鉴权） | 建立 SSE 实时通知与超时主动退登通道 |
-| **用户管理** | `GET /tpcm/system/users/page` | `sys:user:view` | 分页查询用户（含在线状态标识） |
-| | `POST / PUT / DELETE /tpcm/system/users` | `sys:user:create/update/delete` | 新增、编辑、逻辑删除用户并绑定角色 |
-| | `POST /tpcm/system/users/reset-password` | `sys:user:reset-pwd` | 管理员重置密码（置 `pwd_reset_flag=1`） |
+| **组织部门** | `GET /tpcm/system/depts/tree` | `sys:dept/user/role:view` | 查询组织部门树（支持按关键字与启用态过滤） |
+| | `POST / PUT / DELETE /tpcm/system/depts` | `sys:dept:create/update/delete` | 新增、编辑、逻辑删除部门（受操作者数据范围约束） |
+| **用户管理** | `GET /tpcm/system/users/page` | `sys:user:view` | 分页查询用户（自动应用 L0/L1/L2 隔离与行级 DataScope） |
+| | `POST / PUT / DELETE /tpcm/system/users` | `sys:user:create/update/delete` | 新增、编辑、逻辑删除用户（分配角色另需 `sys:user:assign-role`） |
+| | `POST /tpcm/system/users/reset-password` | `sys:user:reset-pwd` | 管理员重置他人密码为系统默认初始密码（置 `pwd_reset_flag=1`，禁重置自身或 `admin`） |
 | | `POST /tpcm/system/users/{id}/unlock` | `sys:user:unlock` | 一键解除密码连续错误锁定 |
 | | `POST /tpcm/system/users/{id}/kick` | `sys:user:kick` | 强制踢出在线会话并推送 SSE 下线弹窗 |
 | | `GET /tpcm/system/users/export` | `sys:user:export` | FastExcel 流式导出用户列表 |
-| **角色与权限树** | `GET /tpcm/system/roles/list` & `/enabled` | `sys:role:view` / `sys:user:view` | 查询角色列表及启用角色下拉项 |
-| | `GET /tpcm/system/roles/perm-tree` | `sys:role:view` | 获取完整三级标准权限资源树 |
-| | `GET /tpcm/system/roles/{roleId}/perm-ids` | `sys:role:view` | 查询指定角色已勾选权限 ID 列表 |
-| | `PUT /tpcm/system/roles/grant-perms` | `sys:role:grant` | 保存角色三级权限树授权 |
+| **角色与权限树** | `GET /tpcm/system/roles/list` & `/enabled` | `sys:role:view` / `sys:user:*` | 查询当前操作者可见角色列表及可分配启用角色下拉项 |
+| | `POST / PUT / DELETE /tpcm/system/roles` | `sys:role:create/update/delete` | 新增、编辑、删除角色（`super_admin` 不可改，内置角色仅超管可维护属性） |
+| | `GET /tpcm/system/roles/perm-tree` | `sys:role:view` | 获取当前操作者可见的三级标准权限资源树 |
+| | `GET /tpcm/system/roles/{roleId}/perm-ids` & `/dept-ids` | `sys:role:view` | 查询指定角色已勾选权限 ID 与自定义部门 ID（防越权探测） |
+| | `PUT / POST /tpcm/system/roles/grant-perms` | `sys:role:grant` | 保存角色三级权限树授权并在提交后踢出受影响在线会话 |
+| **菜单与权限** | `GET /tpcm/system/menus/tree` | `sys:menu:view` | 查询管理端菜单与按钮权限树（前端页面路由 `/system/menu`，非超管收敛至自身子树） |
+| | `POST / PUT / DELETE /tpcm/system/menus` | `sys:menu:create/update/delete` | 新增、编辑/启停、删除菜单或按钮权限节点 |
 | **数据字典** | `GET / POST / PUT / DELETE /tpcm/system/dicts/types` | `sys:dict:*` | 字典类型增删改查 |
-| | `GET / POST / PUT / DELETE /tpcm/system/dicts/items` | `sys:dict:*` | 字典数据项增删改查 |
+| | `GET / POST / PUT / DELETE /tpcm/system/dicts/items` | `sys:dict:*` | 字典数据项增删改查（含 `tagStyle` 标签颜色白名单校验） |
 | | `GET /tpcm/system/dicts/data/{dictCode}` | 登录态 | 业务页面按字典编码读取缓存字典项 |
 | **安全与系统参数** | `GET / PUT /tpcm/system/configs/security-policy` | `sys:config:view` / `update` | 语义化读取与保存口令/锁定/Token 安全策略 |
 | | `GET / POST / DELETE /tpcm/system/configs` | `sys:config:view` / `update` | 通用键值参数列表与自定义参数维护 |
@@ -285,4 +290,4 @@ X-Signature = HMAC_SM3_HEX(AppSecret, CanonicalString)
 | | `POST /tpcm/system/open-apps/{id}/rotate-secret` | `sys:openapp:update` | 一键轮换重置第三方 `AppSecret` |
 | **审计与监控** | `GET /tpcm/audit/oper/page` & `/export` | `sys:audit:view` / `export` | 操作审计日志分页检索与 Excel 流式导出 |
 | | `GET /tpcm/audit/login/page` | `sys:audit:view` | 登录与会话安全审计日志分页检索 |
-| | `GET /tpcm/monitor/db-pool` | 登录态（工作台/超管） | 采集 HikariCP 连接池实时状态与最近慢 SQL |
+| | `GET /tpcm/monitor/db-pool` & `/server` | `sys:monitor:view` | 采集 HikariCP 连接池、慢 SQL 与服务器运行监控指标 |

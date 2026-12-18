@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.acjs.tpcm.common.exception.BizException;
 import com.acjs.tpcm.common.utils.JsonUtils;
+import com.acjs.tpcm.common.utils.StringUtils;
 import com.acjs.tpcm.framework.cache.RedisUtils;
 import com.acjs.tpcm.framework.orm.TransactionUtils;
 import com.acjs.tpcm.system.domain.dto.DictItemSaveDTO;
@@ -12,6 +13,8 @@ import com.acjs.tpcm.system.domain.entity.SysDictItem;
 import com.acjs.tpcm.system.domain.entity.SysDictType;
 import com.acjs.tpcm.system.mapper.SysDictItemMapper;
 import com.acjs.tpcm.system.mapper.SysDictTypeMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -24,14 +27,19 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 数据字典类型与字典项管理服务
+ * 数据字典类型与字典项管理服务。
  * <p>
- * 缓存策略：启用态字典项按 {@code tpcm:dict:{dictCode}} 缓存在 Redis（6 小时 TTL），
- * 增删改操作均在事务提交后清理对应缓存键；全站核心枚举字典受内置保护，不允许删除或修改编码。
+ * 契约与不变量：
+ * 1. 字典编码统一归一化为小写，未逻辑删除范围内唯一；系统内置字典（{@link #BUILTIN_DICT_CODES}）禁止删除或改码；
+ * 2. 标签样式 {@code tag_style} 属于字典数据项（{@code sys_dict_item}），全站 {@code DictTag} 组件按此渲染语义颜色，
+ *    仅允许 Element Plus 支持的五种语义值（{@link #VALID_TAG_STYLES}），空值默认回落为 {@code primary}；
+ * 3. 启用态字典项按 {@code tpcm:dict:{dictCode}} 缓存在 Redis（6 小时 TTL），写操作均在事务提交后清理缓存，避免脏读。
  * </p>
  */
 @Service
 public class SysDictService {
+
+    private static final Logger log = LoggerFactory.getLogger(SysDictService.class);
 
     /** 全站页面与审计报表强依赖的系统内置字典编码，禁止删除或修改编码 */
     public static final Set<String> BUILTIN_DICT_CODES = Set.of(
@@ -40,6 +48,17 @@ public class SysDictService {
             "sys_audit_action",
             "sys_login_event"
     );
+
+    /** 前端 DictTag（el-tag type）允许的语义标签颜色白名单 */
+    public static final Set<String> VALID_TAG_STYLES = Set.of(
+            "primary",
+            "success",
+            "warning",
+            "danger",
+            "info"
+    );
+
+    public static final String DEFAULT_TAG_STYLE = "primary";
 
     private static final String DICT_CACHE_PREFIX = "tpcm:dict:";
 
@@ -73,33 +92,34 @@ public class SysDictService {
     /**
      * 新增或修改字典类型，并在事务提交后清理对应 Redis 缓存。
      * <p>
-     * 业务规则：字典编码归一化为小写且未删除范围内唯一；系统内置字典禁止修改编码；
-     * 自定义字典变更编码时同步更新其下字典项的 {@code dict_code} 并清理新旧两个缓存键。
+     * 副作用：自定义字典修改编码时同步更新其下所有字典项的 {@code dict_code}，并在事务提交后同时清理新旧缓存键。
      * </p>
      */
     @Transactional(rollbackFor = Exception.class)
     public void saveDictType(DictTypeSaveDTO dto) {
-        String code = dto.getDictCode().trim().toLowerCase(Locale.ROOT);
-        SysDictType existing = findDictTypeByCode(code);
+        // 一、参数归一化
+        String code = normalizeCode(dto.getDictCode());
+        String dictName = dto.getDictName().trim();
+        SysDictType existingByCode = findDictTypeByCode(code);
 
+        // 二、前置校验与核心写入
         String oldCodeToEvict = (dto.getId() == null)
-                ? createDictType(dto, code, existing)
-                : updateDictType(dto, code, existing);
+                ? createDictType(dto, code, dictName, existingByCode)
+                : updateDictType(dto, code, dictName, existingByCode);
 
+        // 三、后置动作：事务提交后失效对应字典缓存，避免并发回源写入旧快照
         TransactionUtils.afterCommit(() -> {
             if (oldCodeToEvict != null) {
-                redisUtils.delete(DICT_CACHE_PREFIX + oldCodeToEvict);
+                evictDictCache(oldCodeToEvict);
             }
-            redisUtils.delete(DICT_CACHE_PREFIX + code);
+            evictDictCache(code);
         });
     }
 
     /**
      * 删除字典类型（逻辑删除主表），并在事务提交后清理缓存。
      * <p>
-     * 防误删保护：
-     * 1. 系统内置核心字典（{@link #BUILTIN_DICT_CODES}）禁止删除；
-     * 2. 自定义字典类型下若仍存在字典项，需先删除数据项后再删除主类型，避免误删清空子项。
+     * 幂等语义：目标已不存在时直接返回；内置字典与仍含子项的字典均拒绝删除，防止破坏页面翻译。
      * </p>
      */
     @Transactional(rollbackFor = Exception.class)
@@ -108,7 +128,7 @@ public class SysDictService {
         if (type == null) {
             return;
         }
-        String code = type.getDictCode() == null ? "" : type.getDictCode().trim().toLowerCase(Locale.ROOT);
+        String code = normalizeCode(type.getDictCode());
         if (BUILTIN_DICT_CODES.contains(code)) {
             throw new BizException("系统内置字典 [" + type.getDictName() + "] 不允许删除");
         }
@@ -117,16 +137,17 @@ public class SysDictService {
         if (itemCount > 0) {
             throw new BizException("该字典类型下仍存在 " + itemCount + " 个数据项，请先删除数据项后再删除");
         }
+
         dictTypeMapper.deleteById(id);
         String codeToEvict = type.getDictCode();
-        TransactionUtils.afterCommit(() -> redisUtils.delete(DICT_CACHE_PREFIX + codeToEvict));
+        TransactionUtils.afterCommit(() -> evictDictCache(codeToEvict));
     }
 
     /**
      * 管理端查询指定字典编码下的全量数据项（含停用项，按排序号与 ID 升序）。
      */
     public List<SysDictItem> listItemsByCodeForManage(String dictCode) {
-        String cleanCode = dictCode == null ? "" : dictCode.trim().toLowerCase(Locale.ROOT);
+        String cleanCode = normalizeCode(dictCode);
         return dictItemMapper.selectList(new LambdaQueryWrapper<SysDictItem>()
                 .eq(SysDictItem::getDictCode, cleanCode)
                 .orderByAsc(SysDictItem::getSortOrder)
@@ -140,7 +161,7 @@ public class SysDictService {
         if (dictCode == null || dictCode.isBlank()) {
             return Collections.emptyList();
         }
-        String cleanCode = dictCode.trim().toLowerCase(Locale.ROOT);
+        String cleanCode = normalizeCode(dictCode);
         String cachedJson = redisUtils.getString(DICT_CACHE_PREFIX + cleanCode);
         if (cachedJson != null) {
             return JsonUtils.parseList(cachedJson, SysDictItem.class);
@@ -176,28 +197,36 @@ public class SysDictService {
     }
 
     /**
-     * 新增或修改字典数据项（校验同一字典内键值唯一，并在事务提交后清理对应字典缓存）。
+     * 新增或修改字典数据项，校验同一字典内键值唯一与标签颜色合法性，并在事务提交后清理对应字典缓存。
      */
     @Transactional(rollbackFor = Exception.class)
     public void saveDictItem(DictItemSaveDTO dto) {
+        // 一、参数校验与归一化
+        String itemLabel = dto.getItemLabel().trim();
         String itemValue = dto.getItemValue().trim();
+        String tagStyle = normalizeAndValidateTagStyle(dto.getTagStyle());
+
+        // 二、前置校验与核心写入
         String targetDictCode = (dto.getId() == null)
-                ? createDictItem(dto, itemValue)
-                : updateDictItem(dto, itemValue);
-        TransactionUtils.afterCommit(() -> redisUtils.delete(DICT_CACHE_PREFIX + targetDictCode));
+                ? createDictItem(dto, itemLabel, itemValue, tagStyle)
+                : updateDictItem(dto, itemLabel, itemValue, tagStyle);
+
+        // 三、后置动作：事务提交后失效该字典缓存
+        TransactionUtils.afterCommit(() -> evictDictCache(targetDictCode));
     }
 
     /**
-     * 物理删除单条字典数据项，并在事务提交后清理所属字典缓存。
+     * 物理删除单条字典数据项，并在事务提交后清理所属字典缓存（目标不存在时幂等返回）。
      */
     @Transactional(rollbackFor = Exception.class)
     public void deleteDictItem(Long id) {
         SysDictItem item = dictItemMapper.selectById(id);
-        if (item != null) {
-            dictItemMapper.deleteById(id);
-            String codeToEvict = item.getDictCode();
-            TransactionUtils.afterCommit(() -> redisUtils.delete(DICT_CACHE_PREFIX + codeToEvict));
+        if (item == null) {
+            return;
         }
+        dictItemMapper.deleteById(id);
+        String codeToEvict = item.getDictCode();
+        TransactionUtils.afterCommit(() -> evictDictCache(codeToEvict));
     }
 
     /**
@@ -205,38 +234,53 @@ public class SysDictService {
      */
     public void refreshAllCache() {
         redisUtils.deleteByPrefix(DICT_CACHE_PREFIX);
+        log.info("已全量清理数据字典 Redis 缓存 prefix={}", DICT_CACHE_PREFIX);
     }
 
-    private String createDictType(DictTypeSaveDTO dto, String code, SysDictType existing) {
+    /**
+     * 归一化并校验字典项标签样式，防止非法颜色值落库导致前端 DictTag 渲染回退异常。
+     */
+    static String normalizeAndValidateTagStyle(String rawStyle) {
+        if (rawStyle == null || rawStyle.isBlank()) {
+            return DEFAULT_TAG_STYLE;
+        }
+        String normalized = rawStyle.trim().toLowerCase(Locale.ROOT);
+        if (!VALID_TAG_STYLES.contains(normalized)) {
+            throw new BizException("标签颜色样式非法 [" + rawStyle + "]，仅支持 primary / success / warning / danger / info");
+        }
+        return normalized;
+    }
+
+    private String createDictType(DictTypeSaveDTO dto, String code, String dictName, SysDictType existing) {
         if (existing != null) {
             throw new BizException("字典编码 [" + code + "] 已存在，请勿重复添加");
         }
         SysDictType entity = new SysDictType();
         entity.setDictCode(code);
-        entity.setDictName(dto.getDictName().trim());
+        entity.setDictName(dictName);
         entity.setStatusFlag(dto.getStatusFlag() == null ? 1 : dto.getStatusFlag());
-        entity.setRemarkText(dto.getRemarkText());
+        entity.setRemarkText(StringUtils.trimToNull(dto.getRemarkText()));
         entity.setDeletedId(0L);
         dictTypeMapper.insert(entity);
         return null;
     }
 
-    private String updateDictType(DictTypeSaveDTO dto, String code, SysDictType existing) {
+    private String updateDictType(DictTypeSaveDTO dto, String code, String dictName, SysDictType existing) {
         SysDictType current = dictTypeMapper.selectById(dto.getId());
         if (current == null) {
             throw new BizException("字典类型不存在");
         }
         String oldCode = current.getDictCode();
-        if (BUILTIN_DICT_CODES.contains(oldCode.toLowerCase(Locale.ROOT)) && !oldCode.equalsIgnoreCase(code)) {
+        if (BUILTIN_DICT_CODES.contains(normalizeCode(oldCode)) && !oldCode.equalsIgnoreCase(code)) {
             throw new BizException("系统内置字典编码 [" + oldCode + "] 不允许修改");
         }
         if (existing != null && !existing.getId().equals(current.getId())) {
             throw new BizException("字典编码 [" + code + "] 已被占用");
         }
         current.setDictCode(code);
-        current.setDictName(dto.getDictName().trim());
+        current.setDictName(dictName);
         current.setStatusFlag(dto.getStatusFlag() == null ? current.getStatusFlag() : dto.getStatusFlag());
-        current.setRemarkText(dto.getRemarkText());
+        current.setRemarkText(StringUtils.trimToNull(dto.getRemarkText()));
         dictTypeMapper.updateById(current);
 
         if (!oldCode.equals(code)) {
@@ -248,8 +292,8 @@ public class SysDictService {
         return null;
     }
 
-    private String createDictItem(DictItemSaveDTO dto, String itemValue) {
-        String targetDictCode = dto.getDictCode().trim().toLowerCase(Locale.ROOT);
+    private String createDictItem(DictItemSaveDTO dto, String itemLabel, String itemValue, String tagStyle) {
+        String targetDictCode = normalizeCode(dto.getDictCode());
         long typeCount = dictTypeMapper.selectCount(new LambdaQueryWrapper<SysDictType>()
                 .eq(SysDictType::getDictCode, targetDictCode));
         if (typeCount <= 0) {
@@ -263,17 +307,17 @@ public class SysDictService {
         }
         SysDictItem item = new SysDictItem();
         item.setDictCode(targetDictCode);
-        item.setItemLabel(dto.getItemLabel().trim());
+        item.setItemLabel(itemLabel);
         item.setItemValue(itemValue);
-        item.setTagStyle(dto.getTagStyle());
+        item.setTagStyle(tagStyle);
         item.setSortOrder(dto.getSortOrder() == null ? 1 : dto.getSortOrder());
         item.setStatusFlag(dto.getStatusFlag() == null ? 1 : dto.getStatusFlag());
-        item.setRemarkText(dto.getRemarkText());
+        item.setRemarkText(StringUtils.trimToNull(dto.getRemarkText()));
         dictItemMapper.insert(item);
         return targetDictCode;
     }
 
-    private String updateDictItem(DictItemSaveDTO dto, String itemValue) {
+    private String updateDictItem(DictItemSaveDTO dto, String itemLabel, String itemValue, String tagStyle) {
         SysDictItem current = dictItemMapper.selectById(dto.getId());
         if (current == null) {
             throw new BizException("字典数据项不存在");
@@ -286,14 +330,26 @@ public class SysDictService {
         if (dupCount > 0) {
             throw new BizException("字典 [" + targetDictCode + "] 下已存在键值 [" + itemValue + "]");
         }
-        current.setItemLabel(dto.getItemLabel().trim());
+        current.setItemLabel(itemLabel);
         current.setItemValue(itemValue);
-        current.setTagStyle(dto.getTagStyle());
-        current.setSortOrder(dto.getSortOrder());
-        current.setStatusFlag(dto.getStatusFlag());
-        current.setRemarkText(dto.getRemarkText());
+        current.setTagStyle(tagStyle);
+        // 避免接口未传排序或状态时把数据库 NOT NULL 字段覆盖成 null
+        current.setSortOrder(dto.getSortOrder() == null ? current.getSortOrder() : dto.getSortOrder());
+        current.setStatusFlag(dto.getStatusFlag() == null ? current.getStatusFlag() : dto.getStatusFlag());
+        current.setRemarkText(StringUtils.trimToNull(dto.getRemarkText()));
         dictItemMapper.updateById(current);
         return targetDictCode;
+    }
+
+    private void evictDictCache(String dictCode) {
+        if (dictCode == null || dictCode.isBlank()) {
+            return;
+        }
+        redisUtils.delete(DICT_CACHE_PREFIX + dictCode);
+    }
+
+    private static String normalizeCode(String rawCode) {
+        return rawCode == null ? "" : rawCode.trim().toLowerCase(Locale.ROOT);
     }
 
     /** 按唯一索引列 dict_code（结合逻辑删除）查询字典类型 */

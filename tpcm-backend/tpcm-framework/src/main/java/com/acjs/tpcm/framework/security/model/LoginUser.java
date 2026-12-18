@@ -23,12 +23,30 @@ import java.util.stream.Collectors;
  */
 public class LoginUser implements UserDetails {
 
+    /** 内置创世超级管理员登录账号（L0 唯一最高权，不可删除、不可停用、不可被任何管理员改权） */
+    public static final String BUILTIN_SUPER_ADMIN_ACCOUNT = "admin";
     public static final String SUPER_ADMIN_ROLE = "super_admin";
     public static final String SYS_ADMIN_ROLE = "sys_admin";
     public static final String SEC_ADMIN_ROLE = "sec_admin";
     public static final String AUD_ADMIN_ROLE = "aud_admin";
-    public static final Set<String> TRI_SEPARATION_ROLES = Set.of(SYS_ADMIN_ROLE, SEC_ADMIN_ROLE, AUD_ADMIN_ROLE);
     public static final String ALL_PERMISSION_WILDCARD = "*:*:*";
+
+    /**
+     * 专职安全授权官核心权限集合（与内置 sec_admin 的角色治理与用户赋权核心能力对齐）。
+     * <p>
+     * 契约：非超管账号只要持有内置 {@code sec_admin} 角色，或其自定义角色被完整授予本集合内全部权限码，
+     * 即可获得与 {@code sec_admin} 一致的“全菜单授权官”能力（仍受自身 dataScope、超管硬隔离与内置角色保护约束）；
+     * 仅持有其中部分权限的普通管理员仍严格按自身 permCodes 子集收敛，无法自行拼装出授权官角色。
+     * </p>
+     */
+    public static final Set<String> SECURITY_GRANT_CORE_PERMS = Set.of(
+            "sys:role:view",
+            "sys:role:create",
+            "sys:role:update",
+            "sys:role:delete",
+            "sys:role:grant",
+            "sys:user:assign-role"
+    );
 
     private Long userId;
     private Long deptId;
@@ -78,11 +96,35 @@ public class LoginUser implements UserDetails {
     }
 
     /**
-     * 判断当前登录用户是否拥有超级管理员角色
+     * 判断当前登录用户是否拥有超级管理员角色（涵盖 L0 创世超管与 L1 自定义超管）。
      */
     @JsonIgnore
     public boolean isSuperAdmin() {
         return roleCodes != null && roleCodes.contains(SUPER_ADMIN_ROLE);
+    }
+
+    /**
+     * 判断当前登录用户是否为内置创世超级管理员（L0 唯一最高权）。
+     * <p>
+     * 不变量：必须同时满足“登录账号为内置 admin”且“当前会话持有 super_admin 角色”，
+     * 防止历史脏数据或异常配置下仅凭账号名绕过角色校验。
+     * </p>
+     */
+    @JsonIgnore
+    public boolean isBuiltinSuperAdmin() {
+        return isSuperAdmin() && BUILTIN_SUPER_ADMIN_ACCOUNT.equalsIgnoreCase(userAccount);
+    }
+
+    /**
+     * 判断当前登录用户是否为自定义超级管理员（L1：持有 super_admin 角色但非内置 admin）。
+     * <p>
+     * 契约：自定义超管仅可管理自身基础信息及普通管理员/用户权限，严禁操作创世超管或其他自定义超管，
+     * 也不允许对外分配或剥离 super_admin 角色。
+     * </p>
+     */
+    @JsonIgnore
+    public boolean isCustomSuperAdmin() {
+        return isSuperAdmin() && !isBuiltinSuperAdmin();
     }
 
     /**
@@ -102,27 +144,33 @@ public class LoginUser implements UserDetails {
     }
 
     /**
+     * 判断当前登录用户是否为专职安全授权官（非超管，且持有内置 sec_admin 角色或完整拥有角色治理与用户赋权核心权限）。
+     * <p>
+     * 契约与权限边界：
+     * 1. 在角色授权域内，专职授权官（含被授予同等授权核心菜单的自定义角色）可查看全量启用菜单并为自定义角色分配全量菜单权限，
+     *    并在自身 {@code dataScope} 上限内将非超管角色分配给普通用户；
+     * 2. 仍严格受限于：不可查看/操作创世超管与自定义超管账号、不可查看/修改/分配 {@code super_admin} 角色、
+     *    不可修改 4 个系统内置角色定义、不可超出自身 {@code dataScope} 数据范围、不可修改自身角色；
+     * 3. 不满足本条件的其余普通管理员一律严格按自身当前 {@code permCodes} 与 {@code dataScope} 子集收敛。
+     * </p>
+     */
+    @JsonIgnore
+    public boolean isSecurityGrantAdmin() {
+        if (isSuperAdmin()) {
+            return false;
+        }
+        if (isSecAdmin()) {
+            return true;
+        }
+        return permCodes != null && permCodes.containsAll(SECURITY_GRANT_CORE_PERMS);
+    }
+
+    /**
      * 判断当前登录用户是否拥有安全审计员角色（三员之一）
      */
     @JsonIgnore
     public boolean isAudAdmin() {
         return roleCodes != null && roleCodes.contains(AUD_ADMIN_ROLE);
-    }
-
-    /**
-     * 判断是否为纯系统管理员（非超级管理员）
-     */
-    @JsonIgnore
-    public boolean isOnlySysAdmin() {
-        return !isSuperAdmin() && isSysAdmin();
-    }
-
-    /**
-     * 判断是否为纯安全保密管理员（非超级管理员）
-     */
-    @JsonIgnore
-    public boolean isOnlySecAdmin() {
-        return !isSuperAdmin() && isSecAdmin();
     }
 
     /**

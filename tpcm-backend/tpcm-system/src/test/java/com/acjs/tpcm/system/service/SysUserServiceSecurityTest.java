@@ -196,18 +196,10 @@ class SysUserServiceSecurityTest {
     @Test
     void shouldBlockStrippingSuperAdminRoleFromBuiltinAdmin() {
         mockLoginUser(10001L, Set.of(LoginUser.SUPER_ADMIN_ROLE), true, Collections.emptySet());
-        when(deptService.findDeptById(100L)).thenReturn(enabledDept(100L, "总部"));
         SysRole superRole = new SysRole();
         superRole.setId(20001L);
         superRole.setRoleCode(LoginUser.SUPER_ADMIN_ROLE);
         when(roleMapper.selectOne(any())).thenReturn(superRole);
-        SysRole opsRole = new SysRole();
-        opsRole.setId(20002L);
-        opsRole.setRoleCode("ops_manager");
-        opsRole.setBuiltinFlag(0);
-        opsRole.setStatusFlag(1);
-        opsRole.setDataScope(3);
-        when(roleMapper.selectList(any())).thenReturn(List.of(opsRole));
 
         SysUser adminUser = new SysUser();
         adminUser.setId(10001L);
@@ -339,8 +331,8 @@ class SysUserServiceSecurityTest {
     }
 
     @Test
-    void shouldBlockRegularSuperAdminFromManagingOrAssigningSuperAdmin() {
-        // L1 常规超管（非内置 admin）不能分配 super_admin 角色，也不能操作其他超管或本超管账号
+    void shouldAllowCustomSuperAdminSelfBasicEditWhileBlockingPeerSuperAndRoleChanges() {
+        // L1 自定义超管（非内置 admin）：可编辑自身基础资料，但不可修改自身角色、不可停用自身、不可分配 super_admin、不可操作其他超管
         mockLoginUser(10009L, Set.of(LoginUser.SUPER_ADMIN_ROLE), true, Collections.emptySet());
         when(deptService.findDeptById(100L)).thenReturn(enabledDept(100L, "平台总部"));
         SysRole superRole = new SysRole();
@@ -348,6 +340,7 @@ class SysUserServiceSecurityTest {
         superRole.setRoleCode(LoginUser.SUPER_ADMIN_ROLE);
         when(roleMapper.selectOne(any())).thenReturn(superRole);
 
+        // 1. 不可为新用户分配 super_admin 角色
         UserSaveDTO createSuperDto = new UserSaveDTO();
         createSuperDto.setUserAccount("another_super");
         createSuperDto.setUserName("另一个超管");
@@ -356,6 +349,7 @@ class SysUserServiceSecurityTest {
         BizException assignEx = assertThrows(BizException.class, () -> userService.saveUser(createSuperDto));
         assertTrue(assignEx.getMessage().contains("仅系统内置超级管理员允许分配超级管理员角色"));
 
+        // 2. 不可操作其他自定义超管（删除 / 编辑均拒绝）
         SysUser peerSuper = new SysUser();
         peerSuper.setId(10010L);
         peerSuper.setUserAccount("peer_super");
@@ -363,8 +357,74 @@ class SysUserServiceSecurityTest {
         when(userMapper.selectById(10010L)).thenReturn(peerSuper);
         when(userRoleMapper.selectList(any())).thenReturn(List.of(new SysUserRole(10010L, 20001L, null)));
         BizException deleteEx = assertThrows(BizException.class, () -> userService.deleteUser(10010L));
-        assertTrue(deleteEx.getMessage().contains("仅系统内置超级管理员允许操作超级管理员账号"));
+        assertTrue(deleteEx.getMessage().contains("仅系统内置超级管理员允许操作其他超级管理员账号"));
         verify(userMapper, never()).deleteById(10010L);
+
+        // 3. 可维护自身基础信息（角色保持不变），但禁止修改自身角色
+        SysUser selfSuper = new SysUser();
+        selfSuper.setId(10009L);
+        selfSuper.setUserAccount("tester_10009");
+        selfSuper.setUserName("旧超管名");
+        selfSuper.setDeptId(100L);
+        selfSuper.setStatusFlag(1);
+        when(userMapper.selectById(10009L)).thenReturn(selfSuper);
+        when(userRoleMapper.selectList(any())).thenReturn(List.of(new SysUserRole(10009L, 20001L, null)));
+
+        UserSaveDTO editSelfOk = new UserSaveDTO();
+        editSelfOk.setId(10009L);
+        editSelfOk.setUserAccount("tester_10009");
+        editSelfOk.setUserName("新超管名");
+        editSelfOk.setDeptId(100L);
+        editSelfOk.setStatusFlag(1);
+        editSelfOk.setRoleIds(List.of(20001L));
+        assertDoesNotThrow(() -> userService.saveUser(editSelfOk));
+        verify(userMapper).updateById(selfSuper);
+
+        UserSaveDTO editSelfStripRole = new UserSaveDTO();
+        editSelfStripRole.setId(10009L);
+        editSelfStripRole.setUserAccount("tester_10009");
+        editSelfStripRole.setUserName("新超管名");
+        editSelfStripRole.setDeptId(100L);
+        editSelfStripRole.setStatusFlag(1);
+        editSelfStripRole.setRoleIds(Collections.emptyList());
+        BizException selfRoleEx = assertThrows(BizException.class, () -> userService.saveUser(editSelfStripRole));
+        assertTrue(selfRoleEx.getMessage().contains("自身的角色"));
+
+        // 4. 禁止在用户管理中重置自身密码
+        UserResetPwdDTO resetSelf = new UserResetPwdDTO();
+        resetSelf.setUserId(10009L);
+        BizException resetSelfEx = assertThrows(BizException.class, () -> userService.resetUserPassword(resetSelf));
+        assertTrue(resetSelfEx.getMessage().contains("重置自身密码"));
+    }
+
+    @Test
+    void shouldBlockLowPrivilegeAdminWithoutAssignRolePermFromTakingOverHigherCustomAdmin() {
+        // 安全回归：不具备 sys:user:assign-role 的普通管理员尝试重置高权自定义管理员密码，必须被阻断（防接管提权）
+        mockLoginUser(200L, Set.of("dept_helper"), Set.of("sys:user:reset-pwd"), false, Set.of(101L), false);
+
+        SysUser higherCustomAdmin = new SysUser();
+        higherCustomAdmin.setId(300L);
+        higherCustomAdmin.setUserAccount("platform_ops");
+        higherCustomAdmin.setDeptId(101L);
+        when(userMapper.selectById(300L)).thenReturn(higherCustomAdmin);
+        when(roleMapper.selectOne(any())).thenReturn(null);
+        when(userRoleMapper.selectList(any())).thenReturn(List.of(new SysUserRole(300L, 30099L, null)));
+
+        SysRole higherCustomRole = new SysRole();
+        higherCustomRole.setId(30099L);
+        higherCustomRole.setRoleCode("custom_platform_ops");
+        higherCustomRole.setRoleName("平台高权运维");
+        higherCustomRole.setBuiltinFlag(0);
+        higherCustomRole.setDataScope(1);
+        when(roleMapper.selectList(any())).thenReturn(List.of(higherCustomRole));
+        doThrow(new BizException("权限不足：角色 [平台高权运维] 包含您未拥有的功能权限 [sys:config:update]"))
+                .when(rolePermService).assertRoleAssignableToUser(eq(higherCustomRole), any(LoginUser.class));
+
+        UserResetPwdDTO resetDto = new UserResetPwdDTO();
+        resetDto.setUserId(300L);
+        BizException ex = assertThrows(BizException.class, () -> userService.resetUserPassword(resetDto));
+        assertTrue(ex.getMessage().contains("sys:config:update"));
+        verify(userMapper, never()).update(any(), any());
     }
 
     @Test
@@ -409,14 +469,8 @@ class SysUserServiceSecurityTest {
         sysAdminUser.setUserAccount("sysadmin");
         sysAdminUser.setDeptId(100L);
         sysAdminUser.setStatusFlag(1);
-        SysRole sysRole = new SysRole();
-        sysRole.setId(20002L);
-        sysRole.setRoleCode(LoginUser.SYS_ADMIN_ROLE);
-        sysRole.setBuiltinFlag(1);
-        when(deptService.findDeptById(100L)).thenReturn(enabledDept(100L, "平台总部"));
         when(userMapper.selectById(10002L)).thenReturn(sysAdminUser);
         when(roleMapper.selectOne(any())).thenReturn(null);
-        when(roleMapper.selectList(any())).thenReturn(List.of(sysRole));
         when(userRoleMapper.selectList(any())).thenReturn(List.of(new SysUserRole(10002L, 20002L, null)));
 
         UserSaveDTO disableDto = new UserSaveDTO();

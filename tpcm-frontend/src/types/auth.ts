@@ -60,7 +60,7 @@ export interface MenuSaveDTO {
   remarkText?: string
 }
 
-/** 当前登录人详情、权限集合及后端下发的动态菜单树 */
+/** 当前登录人详情、分层身份、行级数据权限范围、权限集合及后端下发的动态菜单树 */
 export interface CurrentUserInfoVO {
   userId: string
   deptId?: string | null
@@ -71,6 +71,14 @@ export interface CurrentUserInfoVO {
   emailAddress?: string
   avatarUrl?: string
   superAdmin: boolean
+  /** 是否为 L0 内置创世超管（admin + super_admin） */
+  builtinSuperAdmin?: boolean
+  /** 是否为专职安全授权官（内置 sec_admin 或拥有全套角色授权核心权限） */
+  securityGrantAdmin?: boolean
+  /** 是否拥有全部数据权限（用于前端表单联动，后端仍强制校验） */
+  dataScopeAll?: boolean
+  /** 非全部数据权限时可管理的部门 ID 集合 */
+  dataScopeDeptIds?: string[]
   passwordChangeRequired: boolean
   roleCodes: string[]
   roleNames?: string[]
