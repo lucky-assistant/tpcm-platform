@@ -60,16 +60,16 @@ export interface ServerResourceSnapshotVO {
   sampledAtMillis: number
 }
 
-/** 采集数据库连接池实时状态与最近慢 SQL 列表 */
+/** 采集数据库连接池实时状态与最近慢 SQL 列表（后台轮询需透传 X-Background-Poll 头避免续期空闲 Token） */
 export function getDbPoolMetricsApi(backgroundPoll = false): Promise<DbPoolMetricsVO> {
-  return http.get<DbPoolMetricsVO>('/monitor/db-pool', {
+  return http.get<DbPoolMetricsVO>('/monitor/db-pool', undefined, {
     headers: backgroundPoll ? { 'X-Background-Poll': '1' } : undefined
   })
 }
 
 /** 采集服务器 CPU、物理内存、JVM 与磁盘实时运行态快照 */
 export function getServerMetricsApi(backgroundPoll = false): Promise<ServerResourceSnapshotVO> {
-  return http.get<ServerResourceSnapshotVO>('/monitor/server', {
+  return http.get<ServerResourceSnapshotVO>('/monitor/server', undefined, {
     headers: backgroundPoll ? { 'X-Background-Poll': '1' } : undefined
   })
 }

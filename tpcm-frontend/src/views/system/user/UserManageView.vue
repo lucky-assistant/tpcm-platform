@@ -318,6 +318,11 @@ async function handleSubmitUser(): Promise<void> {
     }
     dialogVisible.value = false
     await fetchPage()
+  } catch (err: unknown) {
+    // 非 Axios 的本地 SM2 加密异常需主动提示，其余接口异常已由全局拦截器提示
+    if (err instanceof Error && err.message.includes('SM2')) {
+      ElMessage.error(err.message)
+    }
   } finally {
     saving.value = false
   }

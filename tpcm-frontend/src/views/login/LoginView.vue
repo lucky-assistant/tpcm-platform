@@ -16,7 +16,7 @@ import logoUrl from '@/assets/logo.svg'
  * 2. 提交时自动拼接毫秒时间戳并使用 SM2（C1C3C2 模式）加密口令，网络全程无明文密码；
  * 3. 登录成功后：
  *    - 若后端返回 passwordExpireWarnDays != null，自动在右下角弹出常驻黄色预警卡片引导改密；
- *    - 若后端返回 passwordChangeRequired === true，强制跳转 /profile?force=1 完成改密后才允许进入业务页。
+ *    - 若后端返回 passwordChangeRequired === true，强制跳转 /profile?forcePwd=1 完成改密后才允许进入业务页。
  */
 
 const route = useRoute()

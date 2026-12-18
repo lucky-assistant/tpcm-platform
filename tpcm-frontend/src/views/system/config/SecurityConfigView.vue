@@ -99,10 +99,16 @@ async function handleSaveSecurityPolicy(): Promise<void> {
       ...policyForm,
       siteName: policyForm.siteName.trim()
     })
-    // 刷新当前用户信息以同步更新左上角系统标题
-    await authStore.fetchCurrentUser()
-    await loadSecurityPolicy()
     ElMessage.success('系统安全与会话策略已保存生效')
+    // 后置刷新（同步左上角站名与表单回显）独立容错，避免写入已成功却因刷新抖动误报失败
+    try {
+      await authStore.fetchCurrentUser()
+      await loadSecurityPolicy()
+    } catch {
+      // 忽略后置刷新异常，用户可手动点击“重新读取”
+    }
+  } catch {
+    // 接口错误已由全局拦截器提示
   } finally {
     policySaving.value = false
   }

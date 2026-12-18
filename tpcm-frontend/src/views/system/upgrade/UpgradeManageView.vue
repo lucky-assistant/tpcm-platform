@@ -125,10 +125,14 @@ function handleRollback(row: UpgradeRecordVO): void {
 
 async function openLogDrawer(row: UpgradeRecordVO): Promise<void> {
   logTitle.value = `升级日志 — V${row.versionNo}`
+  // 打开前清空上一条记录的日志内容，避免请求失败时在新标题下串显旧日志
+  logContent.value = ''
   logDrawerVisible.value = true
   logLoading.value = true
   try {
     logContent.value = await getUpgradeLogApi(row.id)
+  } catch {
+    logContent.value = '加载升级日志失败，请稍后重试。'
   } finally {
     logLoading.value = false
   }

@@ -41,6 +41,8 @@ export function useTable<T, Q extends BasePageQuery>(
       if (currentSeq !== requestSeq) return
       tableData.value = res?.records ?? []
       total.value = Number(res?.total ?? 0)
+    } catch {
+      // 业务与网络异常已由全局 request 拦截器统一提示，此处收口避免产生未捕获 Promise 拒绝
     } finally {
       if (currentSeq === requestSeq) {
         loading.value = false
