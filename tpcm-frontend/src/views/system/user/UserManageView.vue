@@ -235,12 +235,13 @@ function openCreateDialog(): void {
 
 function openEditDialog(row: UserVO): void {
   isEdit.value = true
-  // 若该用户绑定了已停用角色，补齐只读回显选项避免下拉框露出 19 位雪花 ID
+  // 补齐当前不在可分配下拉选项中的角色回显（如编辑自身时的 super_admin，或已停用/超范围角色），避免露出 19 位雪花 ID
   const ids = row.roleIds || []
   const names = row.roleNames || []
+  const editingSelf = String(row.id) === currentLoginUserId.value
   extraRoleOptions.value = ids.map((id, idx) => ({
     id,
-    label: `${names[idx] || id} (已停用)`,
+    label: editingSelf ? names[idx] || id : `${names[idx] || id} (不可分配)`,
     disabled: true
   }))
   extraDeptNode.value = row.deptId
