@@ -25,6 +25,7 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
+import org.springframework.web.context.request.async.AsyncRequestTimeoutException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.HandlerMapping;
@@ -94,6 +95,16 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResult<Void>> handleClientDisconnect(
             AsyncRequestNotUsableException ex, HttpServletRequest request) {
         log.debug("客户端已主动断开连接 [URI={}]: {}", request.getRequestURI(), ex.getMessage());
+        return null;
+    }
+
+    /**
+     * SSE 长连接正常到达异步超时窗口时由客户端自动重连，静默结束即可，不落盘为 ERROR 告警。
+     */
+    @ExceptionHandler(AsyncRequestTimeoutException.class)
+    public ResponseEntity<Void> handleAsyncRequestTimeout(
+            AsyncRequestTimeoutException ex, HttpServletRequest request) {
+        log.debug("异步长连接到达超时窗口 [URI={}]", request.getRequestURI());
         return null;
     }
 
