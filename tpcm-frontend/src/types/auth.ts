@@ -35,7 +35,6 @@ export interface MenuTreeVO {
   /** 1-目录，2-页面菜单，3-功能按钮 */
   menuType: 1 | 2 | 3 | number
   permCode?: string
-  licenseModule?: string
   routePath?: string
   componentPath?: string
   iconName?: string
@@ -46,17 +45,12 @@ export interface MenuTreeVO {
   children?: MenuTreeVO[]
 }
 
+/** 菜单受控编辑入参（禁止修改 parentId、menuType、permCode、routePath、componentPath 与授权模块） */
 export interface MenuSaveDTO {
-  id?: string
-  parentId?: string
+  id: string
   menuName: string
-  menuType: 1 | 2 | 3 | number
-  permCode?: string
-  licenseModule?: string
-  routePath?: string
-  componentPath?: string
   iconName?: string
-  visibleFlag: number
+  visibleFlag?: number
   sortOrder: number
   statusFlag: number
   remarkText?: string

@@ -12,7 +12,6 @@ public class MenuTreeVO {
     private String menuName;
     private Integer menuType;
     private String permCode;
-    private String licenseModule;
     private String routePath;
     private String componentPath;
     private String iconName;
@@ -60,14 +59,6 @@ public class MenuTreeVO {
 
     public void setPermCode(String permCode) {
         this.permCode = permCode;
-    }
-
-    public String getLicenseModule() {
-        return licenseModule;
-    }
-
-    public void setLicenseModule(String licenseModule) {
-        this.licenseModule = licenseModule;
     }
 
     public String getRoutePath() {

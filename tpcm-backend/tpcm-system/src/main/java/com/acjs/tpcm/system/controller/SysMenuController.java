@@ -9,10 +9,7 @@ import com.acjs.tpcm.system.domain.vo.MenuTreeVO;
 import com.acjs.tpcm.system.service.SysMenuService;
 import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -22,7 +19,10 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * 动态菜单与三级按钮权限资源维护控制器
+ * 动态菜单与三级按钮权限资源受控运维控制器
+ * <p>
+ * 菜单结构与授权模块由出厂 SQL 维护，本控制器仅开放查询与展示属性/启停编辑，禁止新增与物理删除。
+ * </p>
  */
 @RestController
 @RequestMapping("/system/menus")
@@ -41,16 +41,6 @@ public class SysMenuController {
         return ApiResult.ok(menuService.listManageMenuTree(keyword));
     }
 
-    @PreAuthorize("@perm.has('sys:menu:create')")
-    @RepeatSubmit
-    @AuditLog(module = "菜单与权限", action = "CREATE")
-    @PostMapping
-    public ApiResult<Void> createMenu(@Valid @RequestBody MenuSaveDTO dto) {
-        dto.setId(null);
-        menuService.saveMenu(dto);
-        return ApiResult.ok();
-    }
-
     @PreAuthorize("@perm.has('sys:menu:update')")
     @RepeatSubmit
     @AuditLog(module = "菜单与权限", action = "UPDATE")
@@ -60,14 +50,6 @@ public class SysMenuController {
             throw new BizException("修改菜单必须传入目标菜单ID");
         }
         menuService.saveMenu(dto);
-        return ApiResult.ok();
-    }
-
-    @PreAuthorize("@perm.has('sys:menu:delete')")
-    @AuditLog(module = "菜单与权限", action = "DELETE")
-    @DeleteMapping("/{id}")
-    public ApiResult<Void> deleteMenu(@PathVariable("id") Long menuId) {
-        menuService.deleteMenu(menuId);
         return ApiResult.ok();
     }
 }

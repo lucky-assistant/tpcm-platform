@@ -356,10 +356,7 @@ class RbacFourScenarioAcceptanceTest {
         // 5.1 禁止隐藏含他人子权限的共享目录「系统核心管理」
         MenuSaveDTO hideSharedDir = new MenuSaveDTO();
         hideSharedDir.setId(30100L);
-        hideSharedDir.setParentId(0L);
         hideSharedDir.setMenuName("系统核心管理");
-        hideSharedDir.setMenuType(1);
-        hideSharedDir.setPermCode("sys:dir:manage");
         hideSharedDir.setVisibleFlag(0);
         hideSharedDir.setStatusFlag(1);
         assertThrows(BizException.class, () -> menuService.saveMenu(hideSharedDir));
@@ -367,11 +364,7 @@ class RbacFourScenarioAcceptanceTest {
         // 5.2 停用自身拥有的叶子页面「组织部门(30105)」-> 重登后侧边栏消失，但在菜单管理树仍可见且可重新启用
         MenuSaveDTO disableOwnMenu = new MenuSaveDTO();
         disableOwnMenu.setId(30105L);
-        disableOwnMenu.setParentId(30100L);
         disableOwnMenu.setMenuName("组织部门");
-        disableOwnMenu.setMenuType(2);
-        disableOwnMenu.setPermCode("sys:dept:view");
-        disableOwnMenu.setRoutePath("/system/dept");
         disableOwnMenu.setStatusFlag(0);
         assertDoesNotThrow(() -> menuService.saveMenu(disableOwnMenu));
 

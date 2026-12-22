@@ -9,7 +9,7 @@
 | 用户 ID | 登录账号 | 角色 ID | 角色编码 | `builtin_flag` | 出厂 `data_scope` | 出厂默认菜单与按钮权限范围 | 内置不可变保护 |
 | :---: | :--- | :---: | :--- | :---: | :---: | :--- | :--- |
 | `10001` | `admin` | `20001` | `super_admin` | `1` | `1`（全部） | 全站所有菜单、接口与数据范围（L0 唯一最高权，免配直通） | 账号与角色均不可删除、不可停用、不可改权/改资料、不可重置密码/踢下线；仅 `admin` 自身可在个人中心改资料与密码；全站唯一可对外分配 `super_admin` 角色 |
-| `10002` | `sysadmin` | `20002` | `sys_admin` | `1` | `1`（全部） | 组织部门(全)、用户管理(增/改/删/重置密码/解锁/强踢/导出，默认不含 `sys:user:assign-role`)、菜单与权限(全)、数据字典(全)、定时任务监控(全)、系统升级管理(全)、运行监控总览(全) | 账号不可删除、不可停用、不可剥离 `sys_admin`；内置账号仅超管可维护 |
+| `10002` | `sysadmin` | `20002` | `sys_admin` | `1` | `1`（全部） | 组织部门(全)、用户管理(增/改/删/重置密码/解锁/强踢/导出，默认不含 `sys:user:assign-role`)、菜单与权限(查看/编辑展示属性与启停，受控运维禁止新增与删除)、数据字典(全)、定时任务监控(全)、系统升级管理(全)、运行监控总览(全) | 账号不可删除、不可停用、不可剥离 `sys_admin`；内置账号仅超管可维护 |
 | `10003` | `secadmin` | `20003` | `sec_admin` | `1` | `1`（全部） | 用户管理(查看/编辑/解锁/强踢 + `sys:user:assign-role`，默认不含增删用户与改密)、角色与权限(全)、安全与系统参数(全)、第三方应用凭证(全) | 账号不可删除、不可停用、不可剥离 `sec_admin`；作为专职安全授权官可在自身 `dataScope` 上限内向自定义角色分配全量启用菜单及分配非超管角色，但不可修改 4 个内置角色、不可触碰任何超管账号与 `super_admin` 角色 |
 | `10004` | `audadmin` | `20004` | `aud_admin` | `1` | `1`（全部） | 仅【安全审计中心 → 审计日志查询 / 导出审计日志】 | 账号不可删除、不可停用、不可剥离 `aud_admin` |
 
@@ -23,8 +23,8 @@
 
 | 权限层级 | 判定规则（`LoginUser`） | 用户可见与管理范围 | 角色管理与授权树范围 | 菜单管理范围（`sys_menu`） | 不可突破的硬防线 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **L0 创世超管** | `isBuiltinSuperAdmin()`：登录账号为 `admin` **且**持有 `super_admin` 角色 | 可见并管理全部账号（含所有 L1 自定义超管与 L2 普通管理员）；**唯一**可分配 `super_admin` 角色 | 可见全部角色；可维护除 `super_admin` 外的全部内置与自定义角色 | 可查看（含启用/停用/隐藏）并增删改全站菜单 | `admin` 账号与 `super_admin` 角色（`20001`）受不可变保护，仅个人中心维护自身资料密码 |
-| **L1 自定义超管** | `isCustomSuperAdmin()`：持有 `super_admin` 角色但非 `admin` | 可见**自身 + 全部非超管账号**（隐藏 `admin` 与其他 L1）；可编辑自身基础资料，可管理全部普通管理员/用户 | 可见全部角色；可维护除 `super_admin` 外的全部内置与自定义角色；下拉框隐藏 `super_admin` | 可查看（含启用/停用/隐藏）并增删改全站菜单 | 严禁查看或操作 L0 与其他 L1；严禁修改或分配 `super_admin`；严禁修改自身角色/停用/删号/自重置密码/踢自己 |
+| **L0 创世超管** | `isBuiltinSuperAdmin()`：登录账号为 `admin` **且**持有 `super_admin` 角色 | 可见并管理全部账号（含所有 L1 自定义超管与 L2 普通管理员）；**唯一**可分配 `super_admin` 角色 | 可见全部角色；可维护除 `super_admin` 外的全部内置与自定义角色 | 可查看（含启用/停用/隐藏）并受控编辑全站菜单展示属性与启停（禁止新增/删除或修改技术关键字段与 `license_module`） | `admin` 账号与 `super_admin` 角色（`20001`）受不可变保护，仅个人中心维护自身资料密码 |
+| **L1 自定义超管** | `isCustomSuperAdmin()`：持有 `super_admin` 角色但非 `admin` | 可见**自身 + 全部非超管账号**（隐藏 `admin` 与其他 L1）；可编辑自身基础资料，可管理全部普通管理员/用户 | 可见全部角色；可维护除 `super_admin` 外的全部内置与自定义角色；下拉框隐藏 `super_admin` | 可查看（含启用/停用/隐藏）并受控编辑全站菜单展示属性与启停（禁止新增/删除或修改技术关键字段与 `license_module`） | 严禁查看或操作 L0 与其他 L1；严禁修改或分配 `super_admin`；严禁修改自身角色/停用/删号/自重置密码/踢自己 |
 | **专职授权官** | `isSecurityGrantAdmin()`：非超管，且持有内置 `sec_admin` 角色**或**完整拥有 6 个角色授权核心权限（`sys:role:view/create/update/delete/grant` + `sys:user:assign-role`） | 隐藏所有超管账号；按自身 `dataScope` 过滤用户；不可维护其他内置账号；可给自身 `dataScope` 内的普通用户分配非超管角色 | 角色授权树**可见全量启用菜单**并可向自定义角色分配全部菜单；角色列表与下拉框按自身 `dataScope` 过滤且隐藏 `super_admin` | 需另具备 `sys:menu:*` 权限码，且仍按自身已拥有菜单子树收敛 | 严禁超出自身 `dataScope`；严禁查看/探测/分配 `super_admin`；严禁修改 4 个内置角色定义；严禁修改自身角色或自重置密码 |
 | **其他普通管理员** | `!isSuperAdmin() && !isSecurityGrantAdmin()`（含 `sys_admin`、`aud_admin` 及普通自定义管理员） | 隐藏所有超管账号；按自身 `dataScope` 过滤；无论是否拥有 `sys:user:assign-role`，均**禁止编辑/删号/改密/强踢持有更高权限角色的账号** | 角色授权树仅见自身 `permCodes` 子树；仅可操作/分配**功能权限 ⊆ 自身 `permCodes` 且 `dataScope` ≤ 自身上限**的角色 | 仅可见（含启用/停用）并操作自身及全部子孙节点均归属自己的菜单子树 | 严禁越权创建高于自身权限的角色或账号；严禁修改内置角色、自身角色或自重置密码；严禁修改含他人子权限的共享父目录 |
 
@@ -36,8 +36,9 @@
 - **路由与接口命名约定（全站统一“前端页面单数 + 后端 REST 复数”）**：
   - 数据库 `sys_menu.route_path`（前端动态路由）：`/system/menu`（同 `/system/dept`、`/system/user`、`/system/role`、`/system/dict`）；
   - 后端 Controller 与前端 `src/api/menu.ts`：`/tpcm/system/menus`（同 `/system/depts`、`/system/users`、`/system/roles`、`/system/dicts`）。
-- **启用/停用菜单权限**：由 `sys:menu:update` 控制；超管可启停全站菜单，普通管理员仅可启停自身及所有后代均归属自己的菜单；停用节点在侧边栏与角色授权树中立即不可见（并自动剔除父目录已停用的孤儿节点）。
-- **安全拦截**：严禁配置通配符 `*:*:*`；非超管禁止挂载至未拥有上级目录、禁止修改/隐藏（`visibleFlag=0`）/停用包含他人权限的共享父目录、禁止删改未获授权的空 `permCode` 节点。
+- **受控运维模式（与定时任务监控一致）**：菜单节点由研发通过初始化/升级 SQL 出厂预置，**严禁前端或 HTTP 接口新增、物理删除菜单**（已移除 `POST /system/menus` 与 `DELETE /system/menus/{id}` 及对应 `sys:menu:create`/`sys:menu:delete` 按钮）；编辑接口仅允许修改 `menuName`、`iconName`（目录/页面）、`sortOrder`、`visibleFlag`（目录/页面）、`statusFlag`、`remarkText` 等安全展示与启停属性，强制锁定 `parentId`、`menuType`、`permCode`、`routePath`、`componentPath` 与 `licenseModule` 不可篡改。
+- **启用/停用菜单权限**：由 `sys:menu:update` 控制；超管可启停全站已授权菜单，普通管理员仅可启停自身及所有后代均归属自己的菜单；停用节点在侧边栏与角色授权树中立即不可见（并自动剔除父目录已停用的孤儿节点）。
+- **安全拦截**：非超管禁止修改、隐藏（`visibleFlag=0`）或停用包含他人权限的共享父目录，禁止编辑未获授权的空 `permCode` 节点。
 
 ### 2. 角色与三级权限树（`SysRolePermService`）
 - 角色授权采用 `check-strictly` 三规则联动：勾选子节点自动补全祖先目录，取消父节点自动取消全部后代，勾选页面节点不强行全选写按钮（支持只读授权）。
@@ -98,7 +99,7 @@
 1. **菜单授权模块列（`sys_menu.license_module`）**：
    - 新增可空列 `license_module VARCHAR(64) DEFAULT NULL`，存量预置菜单默认均为 `NULL`；
    - **统一规则（整组控 / 单菜单控）**：`NULL` 表示基础必选或自动继承上级目录/菜单的授权模块编码；打在一级目录上即整组管控其下全部页面与按钮，打在单个二级菜单上即单菜单管控；若某目录下全部子菜单均未获授权，空目录将在侧边栏导航树与角色权限树中自动裁剪；
-   - **维护权限**：仅超级管理员可配置或修改 `license_module`（前端【菜单与权限管理】对非超管置灰只读，后端 `SysMenuService` 强制拦截）。
+   - **出厂只读元数据**：`license_module` 属于厂商商业边界，前端【菜单与权限管理】不展示该列也不提供录入/修改入口，后端 `MenuSaveDTO` / `MenuTreeVO` 均不透出该字段，编辑已有菜单时强制保留库中原值，统一由初始化或升级 SQL 维护。
 2. **框架层 SPI 接缝与状态码（`tpcm-framework`）**：
    - `PlatformLicenseGuard`：定义运行态 `LicenseState`（`VALID` / `READ_ONLY` / `INVALID`）、模块校验 `isModuleAllowed(String moduleCode)` 与受限态白名单 `isPathAllowedWhenRestricted(String servletPath, String httpMethod)`；
    - `PermLicenseChecker`：桥接框架层与 `tpcm-system`（由 `SysMenuLicenseSupport` 实现），避免模块反向依赖；

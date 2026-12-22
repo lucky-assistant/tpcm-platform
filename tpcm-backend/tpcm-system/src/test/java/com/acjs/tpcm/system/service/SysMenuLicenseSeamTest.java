@@ -209,27 +209,16 @@ class SysMenuLicenseSeamTest {
     }
 
     @Test
-    void nonSuperAdminCannotChangeLicenseModuleAndGrantRejectsUnlicensedMenus() {
-        // 1. 非超管修改 licenseModule 必须被拦截
-        LoginUser normalAdmin = new LoginUser();
-        normalAdmin.setUserId(200L);
-        normalAdmin.setUserAccount("sysadmin");
-        normalAdmin.setRoleCodes(Set.of(LoginUser.SYS_ADMIN_ROLE));
-        normalAdmin.setPermCodes(Set.of("sys:menu:create", "sys:menu:update"));
-        SecurityContextHolder.getContext().setAuthentication(
-                new UsernamePasswordAuthenticationToken(normalAdmin, null, Collections.emptyList()));
+    void saveMenuShouldRejectCreatePreserveLicenseModuleAndBlockUnlicensedEdit() {
+        loginAsSuperAdmin();
 
+        // 1. 受控运维模式下禁止新增菜单（id == null）
         MenuSaveDTO createDto = new MenuSaveDTO();
-        createDto.setParentId(0L);
         createDto.setMenuName("测试菜单");
-        createDto.setMenuType(2);
-        createDto.setRoutePath("/test");
-        createDto.setLicenseModule("MOD_TEST");
-        BizException ex = assertThrows(BizException.class, () -> menuService.saveMenu(createDto));
-        assertTrue(ex.getMessage().contains("仅超级管理员"));
+        BizException createEx = assertThrows(BizException.class, () -> menuService.saveMenu(createDto));
+        assertTrue(createEx.getMessage().contains("仅支持编辑已有菜单"));
 
         // 2. grantRolePerms 拒绝授予未授权模块菜单
-        loginAsSuperAdmin();
         SysRole customRole = new SysRole();
         customRole.setId(20020L);
         customRole.setRoleCode("custom_role");
@@ -247,29 +236,38 @@ class SysMenuLicenseSeamTest {
         BizException grantEx = assertThrows(BizException.class, () -> rolePermService.grantRolePerms(grantDto));
         assertTrue(grantEx.getMessage().contains("未授权的功能模块"));
 
-        // 3. 超管修改 licenseModule 后应立即生效并刷新映射缓存
-        allowedModules.add("MOD_OPENAPI");
+        // 3. 即使超管也不允许编辑未授权模块菜单（30200 所属 MOD_AUDIT 未授权）
         doReturn(sampleMenus).when(menuMapper).selectList(any());
-        assertTrue(permissionChecker.has("sys:openapp:create"));
+        when(menuMapper.selectById(30200L)).thenReturn(sampleMenus.get(4));
+        MenuSaveDTO unlicensedEdit = new MenuSaveDTO();
+        unlicensedEdit.setId(30200L);
+        unlicensedEdit.setMenuName("篡改审计中心");
+        BizException unlicensedEx = assertThrows(BizException.class, () -> menuService.saveMenu(unlicensedEdit));
+        assertTrue(unlicensedEx.getMessage().contains("未包含目标菜单所属功能模块"));
+
+        // 4. 编辑已授权菜单（30150）后，licenseModule 必须保持原值 "MOD_OPENAPI" 且技术字段不变
+        allowedModules.add("MOD_OPENAPI");
         SysMenu existingOpenApp = sampleMenus.get(2);
-        when(menuMapper.selectById(30100L)).thenReturn(sampleMenus.get(0));
+        existingOpenApp.setRoutePath("/system/open-app");
+        existingOpenApp.setComponentPath("system/openapp/OpenAppManageView");
         when(menuMapper.selectById(30150L)).thenReturn(existingOpenApp);
 
         MenuSaveDTO updateDto = new MenuSaveDTO();
         updateDto.setId(30150L);
-        updateDto.setParentId(30100L);
-        updateDto.setMenuName("第三方应用凭证");
-        updateDto.setMenuType(2);
-        updateDto.setPermCode("sys:openapp:view");
-        updateDto.setRoutePath("/system/open-app");
-        updateDto.setLicenseModule("MOD_AUDIT");
-        allowedModules.add("MOD_AUDIT");
+        updateDto.setMenuName("第三方凭证管理");
+        updateDto.setSortOrder(8);
+        updateDto.setStatusFlag(1);
+        updateDto.setVisibleFlag(1);
         menuService.saveMenu(updateDto);
-        assertEquals("MOD_AUDIT", existingOpenApp.getLicenseModule());
 
-        // 撤销 MOD_AUDIT 后缓存已被 evict，重算应拦截 sys:openapp:view
-        allowedModules.remove("MOD_AUDIT");
-        assertFalse(permissionChecker.has("sys:openapp:view"));
+        assertEquals("第三方凭证管理", existingOpenApp.getMenuName());
+        assertEquals("MOD_OPENAPI", existingOpenApp.getLicenseModule());
+        assertEquals(30100L, existingOpenApp.getParentId());
+        assertEquals(2, existingOpenApp.getMenuType());
+        assertEquals("sys:openapp:view", existingOpenApp.getPermCode());
+        assertEquals("/system/open-app", existingOpenApp.getRoutePath());
+        assertEquals("system/openapp/OpenAppManageView", existingOpenApp.getComponentPath());
+        assertTrue(permissionChecker.has("sys:openapp:create"));
     }
 
     private void loginAsSuperAdmin() {

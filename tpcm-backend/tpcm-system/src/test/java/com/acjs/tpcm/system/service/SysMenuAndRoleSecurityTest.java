@@ -110,23 +110,55 @@ class SysMenuAndRoleSecurityTest {
     }
 
     @Test
-    void shouldBlockWildcardAndUnownedPermCodeInSaveMenu() {
-        loginAs(Set.of("ops_manager"), Set.of("sys:menu:update"), false, Set.of(101L), 101L);
+    void shouldRejectMenuCreationAndPreserveImmutableTechnicalFields() {
+        loginAs(Set.of(LoginUser.SUPER_ADMIN_ROLE), Set.of(LoginUser.ALL_PERMISSION_WILDCARD), true, Collections.emptySet(), 100L);
 
-        MenuSaveDTO wildcardDto = new MenuSaveDTO();
-        wildcardDto.setMenuName("提权按钮");
-        wildcardDto.setMenuType(3);
-        wildcardDto.setPermCode("*:*:*");
-        BizException ex1 = assertThrows(BizException.class, () -> menuService.saveMenu(wildcardDto));
-        assertTrue(ex1.getMessage().contains("*:*:*"));
-
-        MenuSaveDTO unownedDto = new MenuSaveDTO();
-        unownedDto.setMenuName("未拥有按钮");
-        unownedDto.setMenuType(3);
-        unownedDto.setPermCode("sys:config:update");
-        BizException ex2 = assertThrows(BizException.class, () -> menuService.saveMenu(unownedDto));
-        assertTrue(ex2.getMessage().contains("未拥有的权限标识"));
+        // 1. 受控运维模式下禁止新增菜单（id == null）
+        MenuSaveDTO createDto = new MenuSaveDTO();
+        createDto.setMenuName("非法新增菜单");
+        BizException createEx = assertThrows(BizException.class, () -> menuService.saveMenu(createDto));
+        assertTrue(createEx.getMessage().contains("仅支持编辑已有菜单"));
         verify(menuMapper, never()).insert(any(SysMenu.class));
+
+        // 2. 编辑已有菜单仅更新安全展示与启停字段，绝不篡改技术关键字段与 licenseModule
+        SysMenu existing = new SysMenu();
+        existing.setId(30150L);
+        existing.setParentId(30100L);
+        existing.setMenuName("第三方应用凭证");
+        existing.setMenuType(2);
+        existing.setPermCode("sys:openapp:view");
+        existing.setRoutePath("/system/open-app");
+        existing.setComponentPath("system/openapp/OpenAppManageView");
+        existing.setLicenseModule("MOD_OPENAPI");
+        existing.setIconName("Connection");
+        existing.setVisibleFlag(1);
+        existing.setSortOrder(7);
+        existing.setStatusFlag(1);
+        when(menuMapper.selectById(30150L)).thenReturn(existing);
+
+        MenuSaveDTO editDto = new MenuSaveDTO();
+        editDto.setId(30150L);
+        editDto.setMenuName("开放凭证");
+        editDto.setIconName("Key");
+        editDto.setVisibleFlag(0);
+        editDto.setSortOrder(15);
+        editDto.setStatusFlag(1);
+        editDto.setRemarkText("展示名调整");
+        menuService.saveMenu(editDto);
+
+        assertEquals("开放凭证", existing.getMenuName());
+        assertEquals("Key", existing.getIconName());
+        assertEquals(0, existing.getVisibleFlag());
+        assertEquals(15, existing.getSortOrder());
+        assertEquals("展示名调整", existing.getRemarkText());
+        // 不可变元数据保持原值
+        assertEquals(30100L, existing.getParentId());
+        assertEquals(2, existing.getMenuType());
+        assertEquals("sys:openapp:view", existing.getPermCode());
+        assertEquals("/system/open-app", existing.getRoutePath());
+        assertEquals("system/openapp/OpenAppManageView", existing.getComponentPath());
+        assertEquals("MOD_OPENAPI", existing.getLicenseModule());
+        verify(menuMapper).updateById(existing);
     }
 
     @Test
@@ -165,8 +197,8 @@ class SysMenuAndRoleSecurityTest {
     }
 
     @Test
-    void shouldBlockDeletingOrDisablingUnownedMenuPermission() {
-        loginAs(Set.of("ops_manager"), Set.of("sys:menu:update", "sys:menu:delete"), false, Set.of(101L), 101L);
+    void shouldBlockDisablingUnownedMenuPermission() {
+        loginAs(Set.of("ops_manager"), Set.of("sys:menu:update"), false, Set.of(101L), 101L);
 
         SysMenu highMenu = new SysMenu();
         highMenu.setId(9001L);
@@ -177,25 +209,12 @@ class SysMenuAndRoleSecurityTest {
         highMenu.setStatusFlag(1);
         when(menuMapper.selectById(9001L)).thenReturn(highMenu);
 
-        // 1. 删除未拥有权限节点 -> 拒绝
-        BizException delEx = assertThrows(BizException.class, () -> menuService.deleteMenu(9001L));
-        assertTrue(delEx.getMessage().contains("未拥有的权限节点"));
-        verify(menuMapper, never()).deleteById(9001L);
-
-        // 2. 不改 permCode 仅停用未拥有权限节点 -> 拒绝
         MenuSaveDTO disableDto = new MenuSaveDTO();
         disableDto.setId(9001L);
         disableDto.setMenuName("系统参数编辑");
-        disableDto.setMenuType(3);
-        disableDto.setPermCode("sys:config:update");
         disableDto.setStatusFlag(0);
         BizException disableEx = assertThrows(BizException.class, () -> menuService.saveMenu(disableDto));
-        assertTrue(disableEx.getMessage().contains("未拥有的权限"));
-
-        // 3. 试图清空未拥有权限节点的 permCode 并停用 -> 仍须拒绝
-        disableDto.setPermCode(null);
-        BizException clearEx = assertThrows(BizException.class, () -> menuService.saveMenu(disableDto));
-        assertTrue(clearEx.getMessage().contains("未拥有的权限节点"));
+        assertTrue(disableEx.getMessage().contains("未拥有的权限节点"));
         verify(menuMapper, never()).updateById(any(SysMenu.class));
     }
 
@@ -224,9 +243,7 @@ class SysMenuAndRoleSecurityTest {
 
         MenuSaveDTO disableDirDto = new MenuSaveDTO();
         disableDirDto.setId(8000L);
-        disableDirDto.setParentId(0L);
         disableDirDto.setMenuName("系统管理目录");
-        disableDirDto.setMenuType(1);
         disableDirDto.setStatusFlag(0);
 
         BizException ex = assertThrows(BizException.class, () -> menuService.saveMenu(disableDirDto));
@@ -467,29 +484,12 @@ class SysMenuAndRoleSecurityTest {
     }
 
     @Test
-    void shouldEnforceMenuParentOwnershipVisibilityAndBlankPermCodeProtection() {
+    void shouldBlockHidingSharedParentDirectoryAndEditingUnownedBlankPermMenu() {
         loginAs("ops_user", Set.of("ops_manager"),
-                Set.of("sys:dir:manage", "sys:menu:view", "sys:menu:create", "sys:menu:update", "sys:menu:delete"),
+                Set.of("sys:dir:manage", "sys:menu:view", "sys:menu:update"),
                 false, Set.of(101L), 101L);
 
-        // 1. 禁止向未拥有的父目录（如安全审计中心）下挂载新菜单
-        SysMenu auditDir = new SysMenu();
-        auditDir.setId(30200L);
-        auditDir.setParentId(0L);
-        auditDir.setMenuName("安全审计中心");
-        auditDir.setMenuType(1);
-        auditDir.setPermCode("sys:dir:audit");
-        when(menuMapper.selectById(30200L)).thenReturn(auditDir);
-
-        MenuSaveDTO attachUnderAudit = new MenuSaveDTO();
-        attachUnderAudit.setParentId(30200L);
-        attachUnderAudit.setMenuName("偷挂按钮");
-        attachUnderAudit.setMenuType(3);
-        attachUnderAudit.setPermCode("sys:menu:view");
-        BizException attachEx = assertThrows(BizException.class, () -> menuService.saveMenu(attachUnderAudit));
-        assertTrue(attachEx.getMessage().contains("sys:dir:audit"));
-
-        // 2. 禁止隐藏（visibleFlag=0）包含未拥有子权限的共享父目录
+        // 1. 禁止隐藏（visibleFlag=0）包含未拥有子权限的共享父目录
         SysMenu sharedDir = new SysMenu();
         sharedDir.setId(30100L);
         sharedDir.setParentId(0L);
@@ -511,16 +511,13 @@ class SysMenuAndRoleSecurityTest {
 
         MenuSaveDTO hideDirDto = new MenuSaveDTO();
         hideDirDto.setId(30100L);
-        hideDirDto.setParentId(0L);
         hideDirDto.setMenuName("系统核心管理");
-        hideDirDto.setMenuType(1);
-        hideDirDto.setPermCode("sys:dir:manage");
         hideDirDto.setVisibleFlag(0);
         hideDirDto.setStatusFlag(1);
         BizException hideEx = assertThrows(BizException.class, () -> menuService.saveMenu(hideDirDto));
         assertTrue(hideEx.getMessage().contains("sys:config:view"));
 
-        // 3. 禁止删除无 permCode 但未授权给自己的菜单节点
+        // 2. 禁止编辑无 permCode 但未授权给自己的菜单节点
         SysMenu unownedBlankPermPage = new SysMenu();
         unownedBlankPermPage.setId(99001L);
         unownedBlankPermPage.setParentId(0L);
@@ -530,8 +527,12 @@ class SysMenuAndRoleSecurityTest {
         when(menuMapper.selectById(99001L)).thenReturn(unownedBlankPermPage);
         when(userRoleMapper.selectList(any())).thenReturn(Collections.emptyList());
 
-        BizException blankDelEx = assertThrows(BizException.class, () -> menuService.deleteMenu(99001L));
-        assertTrue(blankDelEx.getMessage().contains("未获授权"));
-        verify(menuMapper, never()).deleteById(99001L);
+        MenuSaveDTO editBlankDto = new MenuSaveDTO();
+        editBlankDto.setId(99001L);
+        editBlankDto.setMenuName("篡改业务页");
+        editBlankDto.setStatusFlag(0);
+        BizException blankEditEx = assertThrows(BizException.class, () -> menuService.saveMenu(editBlankDto));
+        assertTrue(blankEditEx.getMessage().contains("未获授权"));
+        verify(menuMapper, never()).updateById(any(SysMenu.class));
     }
 }
