@@ -24,10 +24,12 @@ import com.acjs.tpcm.system.mapper.SysRoleMenuMapper;
 import com.acjs.tpcm.system.mapper.SysUserRoleMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -66,6 +68,7 @@ public class SysRolePermService {
     private final SysUserRoleMapper userRoleMapper;
     private final SysDeptService deptService;
     private final TokenSessionManager tokenSessionManager;
+    private final SysMenuLicenseSupport menuLicenseSupport;
 
     public SysRolePermService(
             SysRoleMapper roleMapper,
@@ -75,6 +78,20 @@ public class SysRolePermService {
             SysUserRoleMapper userRoleMapper,
             SysDeptService deptService,
             TokenSessionManager tokenSessionManager) {
+        this(roleMapper, menuMapper, roleMenuMapper, roleDeptMapper, userRoleMapper,
+                deptService, tokenSessionManager, SysMenuLicenseSupport.noop());
+    }
+
+    @Autowired
+    public SysRolePermService(
+            SysRoleMapper roleMapper,
+            SysMenuMapper menuMapper,
+            SysRoleMenuMapper roleMenuMapper,
+            SysRoleDeptMapper roleDeptMapper,
+            SysUserRoleMapper userRoleMapper,
+            SysDeptService deptService,
+            TokenSessionManager tokenSessionManager,
+            SysMenuLicenseSupport menuLicenseSupport) {
         this.roleMapper = roleMapper;
         this.menuMapper = menuMapper;
         this.roleMenuMapper = roleMenuMapper;
@@ -82,6 +99,7 @@ public class SysRolePermService {
         this.userRoleMapper = userRoleMapper;
         this.deptService = deptService;
         this.tokenSessionManager = tokenSessionManager;
+        this.menuLicenseSupport = menuLicenseSupport == null ? SysMenuLicenseSupport.noop() : menuLicenseSupport;
     }
 
     /**
@@ -245,10 +263,11 @@ public class SysRolePermService {
         if (operator == null) {
             return Collections.emptyList();
         }
-        List<SysMenu> all = SysMenuService.filterWithEnabledAncestors(menuMapper.selectList(new LambdaQueryWrapper<SysMenu>()
-                .eq(SysMenu::getStatusFlag, 1)
-                .orderByAsc(SysMenu::getSortOrder)
-                .orderByAsc(SysMenu::getId)));
+        List<SysMenu> all = menuLicenseSupport.filterByLicense(
+                SysMenuService.filterWithEnabledAncestors(menuMapper.selectList(new LambdaQueryWrapper<SysMenu>()
+                        .eq(SysMenu::getStatusFlag, 1)
+                        .orderByAsc(SysMenu::getSortOrder)
+                        .orderByAsc(SysMenu::getId))));
         if (all.isEmpty()) {
             return Collections.emptyList();
         }
@@ -259,7 +278,8 @@ public class SysRolePermService {
         }
 
         List<PermTreeVO> voList = all.stream().map(this::toPermTreeVO).toList();
-        return TreeUtils.buildTree(voList, 0L, PermTreeVO::getId, PermTreeVO::getParentId, PermTreeVO::setChildren);
+        List<PermTreeVO> tree = TreeUtils.buildTree(voList, 0L, PermTreeVO::getId, PermTreeVO::getParentId, PermTreeVO::setChildren);
+        return menuLicenseSupport.isActive() ? pruneEmptyPermDirectories(tree) : tree;
     }
 
     /**
@@ -272,8 +292,9 @@ public class SysRolePermService {
         }
         assertRoleReadableByOperator(role, requireOperator());
         if (isSuperAdminRole(role)) {
-            return SysMenuService.filterWithEnabledAncestors(
-                            menuMapper.selectList(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getStatusFlag, 1)))
+            return menuLicenseSupport.filterByLicense(
+                            SysMenuService.filterWithEnabledAncestors(
+                                    menuMapper.selectList(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getStatusFlag, 1))))
                     .stream().map(SysMenu::getId).toList();
         }
         return roleMenuMapper.selectList(new LambdaQueryWrapper<SysRoleMenu>().eq(SysRoleMenu::getRoleId, roleId))
@@ -310,6 +331,9 @@ public class SysRolePermService {
                     .in(SysMenu::getId, distinctIds));
             if (targetMenus.size() != distinctIds.size()) {
                 throw new BizException("所选权限中存在无效或已删除的菜单资源");
+            }
+            if (menuLicenseSupport.isActive() && !menuLicenseSupport.areAllMenusLicensed(distinctIds)) {
+                throw new BizException("所选权限包含当前平台未授权的功能模块");
             }
             if (!operator.isSuperAdmin() && !operator.isSecurityGrantAdmin()) {
                 assertMenusOwnedByOperator(targetMenus, operator, role.getRoleName(), true);
@@ -556,9 +580,10 @@ public class SysRolePermService {
             return Collections.emptySet();
         }
         Set<Long> menuIds = roleMenus.stream().map(SysRoleMenu::getMenuId).collect(Collectors.toSet());
-        // 校验整条祖先菜单链路均为启用态，防止父目录停用后子按钮权限泄漏
-        List<SysMenu> allEnabledMenus = SysMenuService.filterWithEnabledAncestors(
-                menuMapper.selectList(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getStatusFlag, 1)));
+        // 校验整条祖先菜单链路均为启用态且已获平台授权，防止父目录停用或未授权模块权限码泄漏
+        List<SysMenu> allEnabledMenus = menuLicenseSupport.filterByLicense(
+                SysMenuService.filterWithEnabledAncestors(
+                        menuMapper.selectList(new LambdaQueryWrapper<SysMenu>().eq(SysMenu::getStatusFlag, 1))));
         return allEnabledMenus.stream()
                 .filter(m -> menuIds.contains(m.getId()))
                 .map(SysMenu::getPermCode)
@@ -823,6 +848,23 @@ public class SysRolePermService {
             return DataScopeHelper.SCOPE_SELF_ONLY;
         }
         return scope;
+    }
+
+    private List<PermTreeVO> pruneEmptyPermDirectories(List<PermTreeVO> nodes) {
+        List<PermTreeVO> cleaned = new ArrayList<>();
+        for (PermTreeVO node : nodes) {
+            if (node.getChildren() != null && !node.getChildren().isEmpty()) {
+                node.setChildren(pruneEmptyPermDirectories(node.getChildren()));
+            }
+            if (Integer.valueOf(1).equals(node.getPermType())) {
+                if (node.getChildren() != null && !node.getChildren().isEmpty()) {
+                    cleaned.add(node);
+                }
+            } else {
+                cleaned.add(node);
+            }
+        }
+        return cleaned;
     }
 
     private PermTreeVO toPermTreeVO(SysMenu item) {

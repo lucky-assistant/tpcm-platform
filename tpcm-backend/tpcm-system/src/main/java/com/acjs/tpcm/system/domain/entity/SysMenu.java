@@ -27,6 +27,10 @@ public class SysMenu extends BaseEntity {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String permCode;
 
+    /** 授权模块编码（NULL 表示基础必选或继承上级目录/菜单的授权模块） */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String licenseModule;
+
     /** 前端路由路径或外链地址 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String routePath;
@@ -82,6 +86,14 @@ public class SysMenu extends BaseEntity {
 
     public void setPermCode(String permCode) {
         this.permCode = permCode;
+    }
+
+    public String getLicenseModule() {
+        return licenseModule;
+    }
+
+    public void setLicenseModule(String licenseModule) {
+        this.licenseModule = licenseModule;
     }
 
     public String getRoutePath() {

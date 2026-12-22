@@ -20,6 +20,7 @@ import com.acjs.tpcm.system.mapper.SysRoleMenuMapper;
 import com.acjs.tpcm.system.mapper.SysUserRoleMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -55,6 +56,7 @@ public class SysMenuService {
     private final SysUserRoleMapper userRoleMapper;
     private final SysRoleMapper roleMapper;
     private final TokenSessionManager tokenSessionManager;
+    private final SysMenuLicenseSupport menuLicenseSupport;
 
     public SysMenuService(
             SysMenuMapper menuMapper,
@@ -62,11 +64,23 @@ public class SysMenuService {
             SysUserRoleMapper userRoleMapper,
             SysRoleMapper roleMapper,
             TokenSessionManager tokenSessionManager) {
+        this(menuMapper, roleMenuMapper, userRoleMapper, roleMapper, tokenSessionManager, SysMenuLicenseSupport.noop());
+    }
+
+    @Autowired
+    public SysMenuService(
+            SysMenuMapper menuMapper,
+            SysRoleMenuMapper roleMenuMapper,
+            SysUserRoleMapper userRoleMapper,
+            SysRoleMapper roleMapper,
+            TokenSessionManager tokenSessionManager,
+            SysMenuLicenseSupport menuLicenseSupport) {
         this.menuMapper = menuMapper;
         this.roleMenuMapper = roleMenuMapper;
         this.userRoleMapper = userRoleMapper;
         this.roleMapper = roleMapper;
         this.tokenSessionManager = tokenSessionManager;
+        this.menuLicenseSupport = menuLicenseSupport == null ? SysMenuLicenseSupport.noop() : menuLicenseSupport;
     }
 
     /**
@@ -84,6 +98,7 @@ public class SysMenuService {
         List<SysMenu> all = menuMapper.selectList(new LambdaQueryWrapper<SysMenu>()
                 .orderByAsc(SysMenu::getSortOrder)
                 .orderByAsc(SysMenu::getId));
+        all = menuLicenseSupport.filterByLicense(all);
         if (all.isEmpty()) {
             return Collections.emptyList();
         }
@@ -97,6 +112,7 @@ public class SysMenuService {
             return vos.stream()
                     .filter(v -> (v.getMenuName() != null && v.getMenuName().toLowerCase(Locale.ROOT).contains(kw))
                             || (v.getPermCode() != null && v.getPermCode().toLowerCase(Locale.ROOT).contains(kw))
+                            || (v.getLicenseModule() != null && v.getLicenseModule().toLowerCase(Locale.ROOT).contains(kw))
                             || (v.getRoutePath() != null && v.getRoutePath().toLowerCase(Locale.ROOT).contains(kw)))
                     .toList();
         }
@@ -112,7 +128,7 @@ public class SysMenuService {
                 .eq(SysMenu::getStatusFlag, 1)
                 .orderByAsc(SysMenu::getSortOrder)
                 .orderByAsc(SysMenu::getId));
-        List<SysMenu> navMenus = filterWithEnabledAncestors(rawEnabledNavMenus);
+        List<SysMenu> navMenus = menuLicenseSupport.filterByLicense(filterWithEnabledAncestors(rawEnabledNavMenus));
         if (navMenus.isEmpty()) {
             return Collections.emptyList();
         }
@@ -148,6 +164,7 @@ public class SysMenuService {
         Long parentId = dto.getParentId() == null ? 0L : dto.getParentId();
         int menuType = dto.getMenuType();
         String newPerm = StringUtils.trimToNull(dto.getPermCode());
+        String newLicenseModule = StringUtils.trimToNull(dto.getLicenseModule());
         validateMenuPayload(dto, menuType, newPerm);
 
         // 二、前置条件：操作者身份、目标/上级节点加载及权限边界检查
@@ -161,7 +178,19 @@ public class SysMenuService {
             }
         }
         if (!operator.isSuperAdmin()) {
+            assertNonSuperAdminLicenseModuleUnchanged(current, newLicenseModule);
             assertNonSuperAdminCanSave(operator, newPerm, current, parent);
+        }
+        if (menuLicenseSupport.isActive()) {
+            if (parent != null && !menuLicenseSupport.isMenuLicensed(parent.getId())) {
+                throw new BizException("当前平台授权未包含所选上级目录所属功能模块，不允许挂载");
+            }
+            if (current != null && !menuLicenseSupport.isMenuLicensed(current.getId())) {
+                throw new BizException("当前平台授权未包含目标菜单所属功能模块，不允许修改");
+            }
+            if (newLicenseModule != null && !menuLicenseSupport.isModuleAllowed(newLicenseModule)) {
+                throw new BizException("当前平台授权未包含功能模块 [" + newLicenseModule + "]");
+            }
         }
 
         // 三、核心写入（新增 / 更新分离）与后置动作
@@ -169,11 +198,13 @@ public class SysMenuService {
             SysMenu entity = new SysMenu();
             applyDtoToEntity(dto, parentId, entity);
             menuMapper.insert(entity);
+            TransactionUtils.afterCommit(menuLicenseSupport::evictCache);
             return;
         }
         assertMenuUpdateAllowed(current, parentId, menuType, operator);
 
         String oldPerm = current.getPermCode();
+        String oldLicenseModule = current.getLicenseModule();
         Integer oldStatus = current.getStatusFlag();
         Integer oldType = current.getMenuType();
         Long oldParentId = current.getParentId();
@@ -181,8 +212,10 @@ public class SysMenuService {
         applyDtoToEntity(dto, parentId, current);
         menuMapper.updateById(current);
 
-        // 四、后置动作：影响鉴权或路由树拓扑的变更需在事务提交后踢出受影响在线会话
+        // 四、后置动作：事务提交后失效授权映射缓存，并在影响鉴权或拓扑时踢出受影响在线会话
+        TransactionUtils.afterCommit(menuLicenseSupport::evictCache);
         boolean permOrTopologyChanged = !Objects.equals(oldPerm, current.getPermCode())
+                || !Objects.equals(oldLicenseModule, current.getLicenseModule())
                 || !Objects.equals(oldStatus, current.getStatusFlag())
                 || !Objects.equals(oldType, current.getMenuType())
                 || !Objects.equals(oldParentId, current.getParentId());
@@ -204,7 +237,10 @@ public class SysMenuService {
         }
         LoginUser operator = requireOperator();
 
-        // 二、前置条件：权限归属与无子节点保护
+        // 二、前置条件：授权范围、权限归属与无子节点保护
+        if (menuLicenseSupport.isActive() && !menuLicenseSupport.isMenuLicensed(id)) {
+            throw new BizException("当前平台授权未包含目标菜单所属功能模块，不允许删除");
+        }
         if (!operator.isSuperAdmin()) {
             assertMenuNodeOwnedByOperator(menu, operator, null, "删除");
         }
@@ -221,6 +257,7 @@ public class SysMenuService {
         roleMenuMapper.delete(new LambdaQueryWrapper<SysRoleMenu>().eq(SysRoleMenu::getMenuId, id));
 
         // 四、后置动作
+        TransactionUtils.afterCommit(menuLicenseSupport::evictCache);
         kickUsersOfRolesAfterCommit(affectedRoleIds, "系统菜单权限已被调整，请重新登录加载最新权限");
     }
 
@@ -273,6 +310,19 @@ public class SysMenuService {
             throw new BizException("功能按钮节点下不允许挂载子菜单或子按钮");
         }
         return parent;
+    }
+
+    private void assertNonSuperAdminLicenseModuleUnchanged(SysMenu current, String newLicenseModule) {
+        if (current == null) {
+            if (newLicenseModule != null) {
+                throw new BizException("权限不足：仅超级管理员允许配置授权模块编码");
+            }
+            return;
+        }
+        String existingModule = StringUtils.trimToNull(current.getLicenseModule());
+        if (!Objects.equals(existingModule, newLicenseModule)) {
+            throw new BizException("权限不足：仅超级管理员允许配置授权模块编码");
+        }
     }
 
     private void assertNonSuperAdminCanSave(LoginUser operator, String newPerm, SysMenu current, SysMenu parent) {
@@ -588,6 +638,7 @@ public class SysMenuService {
         entity.setMenuName(dto.getMenuName().trim());
         entity.setMenuType(dto.getMenuType());
         entity.setPermCode(StringUtils.trimToNull(dto.getPermCode()));
+        entity.setLicenseModule(StringUtils.trimToNull(dto.getLicenseModule()));
         entity.setRoutePath(dto.getMenuType() == 3 ? null : StringUtils.trimToNull(dto.getRoutePath()));
         entity.setComponentPath(dto.getMenuType() == 2 ? StringUtils.trimToNull(dto.getComponentPath()) : null);
         entity.setIconName(dto.getMenuType() == 3 ? null : StringUtils.trimToNull(dto.getIconName()));
@@ -604,6 +655,7 @@ public class SysMenuService {
         vo.setMenuName(m.getMenuName());
         vo.setMenuType(m.getMenuType());
         vo.setPermCode(m.getPermCode());
+        vo.setLicenseModule(m.getLicenseModule());
         vo.setRoutePath(m.getRoutePath());
         vo.setComponentPath(m.getComponentPath());
         vo.setIconName(m.getIconName());

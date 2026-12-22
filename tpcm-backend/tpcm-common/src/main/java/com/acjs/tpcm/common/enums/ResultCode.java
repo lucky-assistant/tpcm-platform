@@ -12,6 +12,8 @@ public enum ResultCode implements IResultCode {
     BAD_REQUEST(400, "请求参数校验不通过"),
     UNAUTHORIZED(401, "登录状态已失效或尚未登录，请重新登录"),
     PASSWORD_EXPIRED(4011, "密码已超出有效周期或需首次强制修改，请先修改密码"),
+    LICENSE_INVALID(4013, "系统授权无效或已过期，请导入有效授权文件"),
+    LICENSE_READ_ONLY(4014, "当前处于授权宽限只读期，禁止执行写入或变更操作"),
     FORBIDDEN(403, "抱歉，您没有执行该操作的权限"),
     NOT_FOUND(404, "请求的资源或接口不存在"),
     METHOD_NOT_ALLOWED(405, "不支持当前HTTP请求方法"),

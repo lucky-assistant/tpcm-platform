@@ -93,6 +93,7 @@ CREATE TABLE sys_menu (
     menu_name       VARCHAR(64)   NOT NULL COMMENT '菜单或按钮名称',
     menu_type       SMALLINT      NOT NULL COMMENT '资源类型（1-目录，2-页面菜单，3-功能按钮）',
     perm_code       VARCHAR(100)  DEFAULT NULL COMMENT '权限标识码（如 sys:user:create）',
+    license_module  VARCHAR(64)   DEFAULT NULL COMMENT '授权模块编码（NULL表示基础必选或继承上级模块）',
     route_path      VARCHAR(200)  DEFAULT NULL COMMENT '前端路由路径或外链地址',
     component_path  VARCHAR(200)  DEFAULT NULL COMMENT '前端视图组件路径（相对 src/views，不含 .vue）',
     icon_name       VARCHAR(64)   DEFAULT NULL COMMENT '图标名称（Element Plus 图标名）',

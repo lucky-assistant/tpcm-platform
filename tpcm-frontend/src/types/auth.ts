@@ -35,6 +35,7 @@ export interface MenuTreeVO {
   /** 1-目录，2-页面菜单，3-功能按钮 */
   menuType: 1 | 2 | 3 | number
   permCode?: string
+  licenseModule?: string
   routePath?: string
   componentPath?: string
   iconName?: string
@@ -51,6 +52,7 @@ export interface MenuSaveDTO {
   menuName: string
   menuType: 1 | 2 | 3 | number
   permCode?: string
+  licenseModule?: string
   routePath?: string
   componentPath?: string
   iconName?: string

@@ -88,3 +88,26 @@
 - `SysMenuAndRoleSecurityTest`：菜单防越权（`*:*:*`、父目录归属、共享目录保护、空 `permCode` 保护）、角色防越权与 `super_admin` 不可变保护；
 - `SysUserServiceSecurityTest`：L0/L1/L2 用户隔离、内置账号防删停、无 `sys:user:assign-role` 防高权改密接管；
 - `RbacFourScenarioAcceptanceTest`：串联全部真实服务的四大端到端场景联动验收（L0 创世超管 → L1 自定义超管 → 专职授权官/分部授权官 → 普通自定义管理员）。
+
+---
+
+## 八、平台级软件授权（License）扩展接缝设计
+
+当前平台已预留轻量化、默认全放行的授权扩展接缝（未注册实现 Bean 时对现有开发、测试与运行零影响），后续授权方案定型后只需实现对应 SPI 即可生效：
+
+1. **菜单授权模块列（`sys_menu.license_module`）**：
+   - 新增可空列 `license_module VARCHAR(64) DEFAULT NULL`，存量预置菜单默认均为 `NULL`；
+   - **统一规则（整组控 / 单菜单控）**：`NULL` 表示基础必选或自动继承上级目录/菜单的授权模块编码；打在一级目录上即整组管控其下全部页面与按钮，打在单个二级菜单上即单菜单管控；若某目录下全部子菜单均未获授权，空目录将在侧边栏导航树与角色权限树中自动裁剪；
+   - **维护权限**：仅超级管理员可配置或修改 `license_module`（前端【菜单与权限管理】对非超管置灰只读，后端 `SysMenuService` 强制拦截）。
+2. **框架层 SPI 接缝与状态码（`tpcm-framework`）**：
+   - `PlatformLicenseGuard`：定义运行态 `LicenseState`（`VALID` / `READ_ONLY` / `INVALID`）、模块校验 `isModuleAllowed(String moduleCode)` 与受限态白名单 `isPathAllowedWhenRestricted(String servletPath, String httpMethod)`；
+   - `PermLicenseChecker`：桥接框架层与 `tpcm-system`（由 `SysMenuLicenseSupport` 实现），避免模块反向依赖；
+   - 标准业务状态码：`LICENSE_INVALID(4013)`（无效/过期，仅放行 `/auth/me`、`/auth/logout`、`/auth/public-key`、`/sse/connect`、匿名路径与授权导入白名单）、`LICENSE_READ_ONLY(4014)`（宽限只读期，额外放行 `GET`/`HEAD`/`OPTIONS`）。
+3. **4 处运行期生效挂载点**：
+   - `TokenAuthenticationFilter`：前置拦截授权受限态（先于强制改密 `passwordChangeRequired` 校验）；
+   - `PermissionChecker`：在 `isSuperAdmin()` 放行之前先校验目标权限所属模块是否已获授权（`hasAny` 自动继承），确保超级管理员也无法越过授权边界；
+   - `SysMenuService`：导航树（`buildUserNavMenuTree`）与管理树（`listManageMenuTree`）按 `license_module`（含祖先继承）裁剪，支持关键字搜索；增删改提交后清理授权映射缓存；
+   - `SysRolePermService`：角色授权树（`listFullPermTree`，含空目录裁剪）、超管默认权限列表（`listPermIdsByRoleId`）及登录权限码聚合（`aggregateMenuPermCodes`）同步过滤，并拒绝向角色授予未授权模块菜单。
+4. **后续接入方式**：
+   - 在业务或安全模块注册一个实现 `PlatformLicenseGuard` 的 Spring Bean（及按需实现终端数校验 `TerminalLicenseChecker`），并给 `sys_menu` 中需控售的目录或菜单写入 `license_module` 编码；
+   - 存量数据库平滑升级 SQL：`ALTER TABLE sys_menu ADD COLUMN IF NOT EXISTS license_module VARCHAR(64) DEFAULT NULL;`（MySQL 去除 `IF NOT EXISTS`）。

@@ -109,6 +109,7 @@ CREATE TABLE sys_menu (
     menu_name       VARCHAR(64)   NOT NULL,
     menu_type       SMALLINT      NOT NULL,
     perm_code       VARCHAR(100)  DEFAULT NULL,
+    license_module  VARCHAR(64)   DEFAULT NULL,
     route_path      VARCHAR(200)  DEFAULT NULL,
     component_path  VARCHAR(200)  DEFAULT NULL,
     icon_name       VARCHAR(64)   DEFAULT NULL,
@@ -127,6 +128,7 @@ CREATE INDEX idx_sys_menu_parent ON sys_menu (parent_id);
 
 COMMENT ON TABLE sys_menu IS '系统三级菜单与权限资源表';
 COMMENT ON COLUMN sys_menu.menu_type IS '资源类型（1-目录，2-页面菜单，3-功能按钮）';
+COMMENT ON COLUMN sys_menu.license_module IS '授权模块编码（NULL表示基础必选或继承上级模块）';
 COMMENT ON COLUMN sys_menu.component_path IS '前端视图组件路径（相对 src/views，不含 .vue）';
 
 DROP TABLE IF EXISTS sys_user_role;

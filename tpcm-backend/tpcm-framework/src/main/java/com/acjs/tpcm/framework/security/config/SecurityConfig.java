@@ -6,6 +6,7 @@ import com.acjs.tpcm.framework.security.filter.TokenAuthenticationFilter;
 import com.acjs.tpcm.framework.security.manager.AnonymousUrlRegistry;
 import com.acjs.tpcm.framework.security.manager.OpenApiAppVerifier;
 import com.acjs.tpcm.framework.security.manager.TokenSessionManager;
+import com.acjs.tpcm.framework.security.spi.PlatformLicenseGuard;
 
 import com.acjs.tpcm.common.utils.JsonUtils;
 import com.acjs.tpcm.common.enums.ResultCode;
@@ -50,18 +51,21 @@ public class SecurityConfig {
     private final ObjectProvider<OpenApiAppVerifier> openApiAppVerifierProvider;
     private final ObjectProvider<RequestMappingHandlerMapping> mappingProvider;
     private final TokenSessionManager tokenSessionManager;
+    private final ObjectProvider<PlatformLicenseGuard> platformLicenseGuardProvider;
 
     public SecurityConfig(
             AnonymousUrlRegistry anonymousUrlRegistry,
             RedisUtils redisUtils,
             ObjectProvider<OpenApiAppVerifier> openApiAppVerifierProvider,
             ObjectProvider<RequestMappingHandlerMapping> mappingProvider,
-            TokenSessionManager tokenSessionManager) {
+            TokenSessionManager tokenSessionManager,
+            ObjectProvider<PlatformLicenseGuard> platformLicenseGuardProvider) {
         this.anonymousUrlRegistry = anonymousUrlRegistry;
         this.redisUtils = redisUtils;
         this.openApiAppVerifierProvider = openApiAppVerifierProvider;
         this.mappingProvider = mappingProvider;
         this.tokenSessionManager = tokenSessionManager;
+        this.platformLicenseGuardProvider = platformLicenseGuardProvider;
     }
 
     @Bean
@@ -69,7 +73,7 @@ public class SecurityConfig {
         OpenApiAuthFilter openApiAuthFilter = new OpenApiAuthFilter(
                 redisUtils, openApiAppVerifierProvider, mappingProvider);
         TokenAuthenticationFilter tokenAuthenticationFilter =
-                new TokenAuthenticationFilter(tokenSessionManager, anonymousUrlRegistry);
+                new TokenAuthenticationFilter(tokenSessionManager, anonymousUrlRegistry, platformLicenseGuardProvider);
 
         http
                 // 前后端分离纯 Header Token 鉴权，禁用基于 Cookie 的 CSRF、表单登录与 HTTP Basic

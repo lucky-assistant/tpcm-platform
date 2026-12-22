@@ -38,6 +38,7 @@ const menuForm = reactive({
   menuName: '',
   menuType: 2 as 1 | 2 | 3,
   permCode: '',
+  licenseModule: '',
   routePath: '',
   componentPath: '',
   iconName: 'Document',
@@ -139,6 +140,7 @@ function openCreate(parentRow?: MenuTreeVO): void {
   }
   menuForm.menuName = ''
   menuForm.permCode = ''
+  menuForm.licenseModule = ''
   menuForm.routePath = ''
   menuForm.componentPath = ''
   menuForm.iconName = menuForm.menuType === 1 ? 'Folder' : 'Document'
@@ -157,6 +159,7 @@ function openEdit(row: MenuTreeVO): void {
   menuForm.menuName = row.menuName
   menuForm.menuType = (row.menuType as 1 | 2 | 3) || 2
   menuForm.permCode = row.permCode || ''
+  menuForm.licenseModule = row.licenseModule || ''
   menuForm.routePath = row.routePath || ''
   menuForm.componentPath = row.componentPath || ''
   menuForm.iconName = row.iconName || ''
@@ -181,6 +184,7 @@ async function handleSubmit(): Promise<void> {
       menuName: menuForm.menuName.trim(),
       menuType: menuForm.menuType,
       permCode: menuForm.permCode.trim() || undefined,
+      licenseModule: menuForm.licenseModule.trim() || undefined,
       routePath: menuForm.menuType === 3 ? undefined : menuForm.routePath.trim() || undefined,
       componentPath:
         menuForm.menuType === 2 ? menuForm.componentPath.trim() || undefined : undefined,
@@ -236,9 +240,9 @@ onMounted(() => {
       <div class="tpcm-toolbar-left">
         <el-input
           v-model="keyword"
-          placeholder="搜索菜单名称 / 权限码 / 路由"
+          placeholder="搜索菜单名称 / 权限码 / 授权模块 / 路由"
           clearable
-          style="width: 240px"
+          style="width: 260px"
           @keyup.enter="loadMenuTree"
           @clear="loadMenuTree"
         />
@@ -280,6 +284,12 @@ onMounted(() => {
         <el-table-column prop="permCode" label="权限标识码" min-width="155" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="tpcm-mono">{{ row.permCode || '-' }}</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column prop="licenseModule" label="授权模块" min-width="125" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="tpcm-mono">{{ row.licenseModule || '-' }}</span>
           </template>
         </el-table-column>
 
@@ -380,6 +390,18 @@ onMounted(() => {
             maxlength="100"
             placeholder="例如：biz:order:view 或 biz:order:approve（与后端 @perm.has 一致）"
           />
+        </el-form-item>
+
+        <el-form-item label="授权模块码">
+          <el-input
+            v-model="menuForm.licenseModule"
+            maxlength="64"
+            :disabled="!authStore.isSuperAdmin"
+            placeholder="例如：MOD_OPENAPI / MOD_AUDIT（留空表示基础必选或继承上级）"
+          />
+          <div class="tpcm-form-tip">
+            留空表示基础必选或自动继承上级目录/菜单的授权模块，仅超级管理员可配置。
+          </div>
         </el-form-item>
 
         <el-form-item v-if="menuForm.menuType === 2" label="路由地址" prop="routePath">
