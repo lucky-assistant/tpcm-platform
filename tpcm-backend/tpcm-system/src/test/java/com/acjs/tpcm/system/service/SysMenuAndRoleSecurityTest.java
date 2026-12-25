@@ -140,7 +140,6 @@ class SysMenuAndRoleSecurityTest {
         editDto.setId(30150L);
         editDto.setMenuName("开放凭证");
         editDto.setIconName("Key");
-        editDto.setVisibleFlag(0);
         editDto.setSortOrder(15);
         editDto.setStatusFlag(1);
         editDto.setRemarkText("展示名调整");
@@ -148,7 +147,7 @@ class SysMenuAndRoleSecurityTest {
 
         assertEquals("开放凭证", existing.getMenuName());
         assertEquals("Key", existing.getIconName());
-        assertEquals(0, existing.getVisibleFlag());
+        assertEquals(1, existing.getVisibleFlag());
         assertEquals(15, existing.getSortOrder());
         assertEquals("展示名调整", existing.getRemarkText());
         // 不可变元数据保持原值
@@ -159,6 +158,63 @@ class SysMenuAndRoleSecurityTest {
         assertEquals("system/openapp/OpenAppManageView", existing.getComponentPath());
         assertEquals("MOD_OPENAPI", existing.getLicenseModule());
         verify(menuMapper).updateById(existing);
+    }
+
+    @Test
+    void shouldBlockDisablingDirectoryAndMenuManageSelfLockEntries() {
+        loginAs(Set.of(LoginUser.SUPER_ADMIN_ROLE), Set.of(LoginUser.ALL_PERMISSION_WILDCARD), true, Collections.emptySet(), 100L);
+
+        // 1. 禁止停用一级目录
+        SysMenu rootDir = new SysMenu();
+        rootDir.setId(30200L);
+        rootDir.setParentId(0L);
+        rootDir.setMenuName("安全审计中心");
+        rootDir.setMenuType(1);
+        rootDir.setPermCode("sys:dir:audit");
+        rootDir.setStatusFlag(1);
+        when(menuMapper.selectById(30200L)).thenReturn(rootDir);
+
+        MenuSaveDTO disableDir = new MenuSaveDTO();
+        disableDir.setId(30200L);
+        disableDir.setMenuName("安全审计中心");
+        disableDir.setStatusFlag(0);
+        BizException dirEx = assertThrows(BizException.class, () -> menuService.saveMenu(disableDir));
+        assertTrue(dirEx.getMessage().contains("一级目录"));
+
+        // 2. 禁止停用菜单管理自身入口（sys:menu:view / sys:menu:update），防止自锁
+        SysMenu menuPage = new SysMenu();
+        menuPage.setId(30125L);
+        menuPage.setParentId(30100L);
+        menuPage.setMenuName("菜单与权限");
+        menuPage.setMenuType(2);
+        menuPage.setPermCode("sys:menu:view");
+        menuPage.setStatusFlag(1);
+        when(menuMapper.selectById(30125L)).thenReturn(menuPage);
+
+        MenuSaveDTO disableMenuPage = new MenuSaveDTO();
+        disableMenuPage.setId(30125L);
+        disableMenuPage.setMenuName("菜单与权限");
+        disableMenuPage.setStatusFlag(0);
+        BizException pageEx = assertThrows(BizException.class, () -> menuService.saveMenu(disableMenuPage));
+        assertTrue(pageEx.getMessage().contains("不允许停用"));
+
+        SysMenu menuEditBtn = new SysMenu();
+        menuEditBtn.setId(30127L);
+        menuEditBtn.setParentId(30125L);
+        menuEditBtn.setMenuName("编辑菜单");
+        menuEditBtn.setMenuType(3);
+        menuEditBtn.setPermCode("sys:menu:update");
+        menuEditBtn.setStatusFlag(1);
+        when(menuMapper.selectById(30127L)).thenReturn(menuEditBtn);
+
+        MenuSaveDTO disableMenuBtn = new MenuSaveDTO();
+        disableMenuBtn.setId(30127L);
+        disableMenuBtn.setMenuName("编辑菜单");
+        disableMenuBtn.setStatusFlag(0);
+        BizException btnEx = assertThrows(BizException.class, () -> menuService.saveMenu(disableMenuBtn));
+        assertTrue(btnEx.getMessage().contains("不允许停用"));
+
+        verify(menuMapper, never()).updateById(any(SysMenu.class));
     }
 
     @Test
@@ -512,7 +568,7 @@ class SysMenuAndRoleSecurityTest {
         MenuSaveDTO hideDirDto = new MenuSaveDTO();
         hideDirDto.setId(30100L);
         hideDirDto.setMenuName("系统核心管理");
-        hideDirDto.setVisibleFlag(0);
+        hideDirDto.setSortOrder(99);
         hideDirDto.setStatusFlag(1);
         BizException hideEx = assertThrows(BizException.class, () -> menuService.saveMenu(hideDirDto));
         assertTrue(hideEx.getMessage().contains("sys:config:view"));

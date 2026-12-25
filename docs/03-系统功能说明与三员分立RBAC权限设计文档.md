@@ -36,9 +36,10 @@
 - **路由与接口命名约定（全站统一“前端页面单数 + 后端 REST 复数”）**：
   - 数据库 `sys_menu.route_path`（前端动态路由）：`/system/menu`（同 `/system/dept`、`/system/user`、`/system/role`、`/system/dict`）；
   - 后端 Controller 与前端 `src/api/menu.ts`：`/tpcm/system/menus`（同 `/system/depts`、`/system/users`、`/system/roles`、`/system/dicts`）。
-- **受控运维模式（与定时任务监控一致）**：菜单节点由研发通过初始化/升级 SQL 出厂预置，**严禁前端或 HTTP 接口新增、物理删除菜单**（已移除 `POST /system/menus` 与 `DELETE /system/menus/{id}` 及对应 `sys:menu:create`/`sys:menu:delete` 按钮）；编辑接口仅允许修改 `menuName`、`iconName`（目录/页面）、`sortOrder`、`visibleFlag`（目录/页面）、`statusFlag`、`remarkText` 等安全展示与启停属性，强制锁定 `parentId`、`menuType`、`permCode`、`routePath`、`componentPath` 与 `licenseModule` 不可篡改。
-- **启用/停用菜单权限**：由 `sys:menu:update` 控制；超管可启停全站已授权菜单，普通管理员仅可启停自身及所有后代均归属自己的菜单；停用节点在侧边栏与角色授权树中立即不可见（并自动剔除父目录已停用的孤儿节点）。
-- **安全拦截**：非超管禁止修改、隐藏（`visibleFlag=0`）或停用包含他人权限的共享父目录，禁止编辑未获授权的空 `permCode` 节点。
+- **受控运维模式（与定时任务监控一致）**：菜单节点由研发通过初始化/升级 SQL 出厂预置，**严禁前端或 HTTP 接口新增、物理删除菜单**（已移除 `POST /system/menus` 与 `DELETE /system/menus/{id}` 及对应 `sys:menu:create`/`sys:menu:delete` 按钮）；编辑接口仅允许修改 `menuName`、`iconName`（仅页面菜单）、`sortOrder`、`statusFlag`（仅页面/按钮）、`remarkText` 等安全展示与启停属性，强制锁定 `parentId`、`menuType`、`permCode`、`routePath`、`componentPath`、`visibleFlag` 与 `licenseModule` 不可篡改。
+- **一级目录禁停用与防自锁保护**：一级目录仅作为分组容器不允许停用（其下页面全部停用后侧边栏自动隐藏空目录）；菜单管理自身入口（`sys:menu:view`、`sys:menu:update`）禁止停用，防止管理员误操作自锁。
+- **启用/停用菜单权限**：由 `sys:menu:update` 控制；超管可启停全站已授权的非受保护页面/按钮，普通管理员仅可启停自身及所有后代均归属自己的节点；停用节点在侧边栏与角色授权树中立即不可见（并自动剔除父目录已停用的孤儿节点）。
+- **安全拦截**：非超管禁止修改或停用包含他人权限的共享父目录，禁止编辑未获授权的空 `permCode` 节点。
 
 ### 2. 角色与三级权限树（`SysRolePermService`）
 - 角色授权采用 `check-strictly` 三规则联动：勾选子节点自动补全祖先目录，取消父节点自动取消全部后代，勾选页面节点不强行全选写按钮（支持只读授权）。

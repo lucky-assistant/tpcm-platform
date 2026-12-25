@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Refresh, Search } from '@element-plus/icons-vue'
@@ -13,9 +13,12 @@ import type { MenuTreeVO } from '@/types/api'
 /**
  * 动态菜单与三级按钮权限受控运维页面
  * 安全边界：
- * 1. 菜单拓扑、权限标识码、路由、组件路径与授权模块属于出厂元数据，严禁在界面新增、物理删除或修改；
- * 2. 仅支持查看菜单树并受控调整节点名称、图标（页面菜单）、排序、侧栏显示（目录/页面）、启用状态与备注。
+ * 1. 菜单拓扑、权限码、路由、组件路径、侧栏显示标记与授权模块均为出厂元数据，禁止新增、删除或篡改；
+ * 2. 一级目录仅允许改名称、排序与备注（子页面全停用时目录自动隐藏）；
+ * 3. 菜单管理入口（sys:menu:view / sys:menu:update）禁止停用，防止管理员误操作自锁。
  */
+
+const SELF_LOCK_PERMS = new Set(['sys:menu:view', 'sys:menu:update'])
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -35,11 +38,14 @@ const menuForm = reactive({
   id: '',
   menuName: '',
   iconName: '',
-  visibleFlag: 1,
   sortOrder: 1,
   statusFlag: 1,
   remarkText: ''
 })
+
+const isSelfLockProtected = computed(() =>
+  Boolean(currentMenu.value?.permCode && SELF_LOCK_PERMS.has(currentMenu.value.permCode))
+)
 
 const rules: FormRules = {
   menuName: [
@@ -73,7 +79,6 @@ function openEdit(row: MenuTreeVO): void {
   menuForm.id = row.id
   menuForm.menuName = row.menuName
   menuForm.iconName = row.iconName || ''
-  menuForm.visibleFlag = row.visibleFlag ?? 1
   menuForm.sortOrder = row.sortOrder ?? 1
   menuForm.statusFlag = row.statusFlag ?? 1
   menuForm.remarkText = row.remarkText || ''
@@ -87,14 +92,13 @@ async function handleSubmit(): Promise<void> {
 
   saving.value = true
   try {
-    const isButton = currentMenu.value.menuType === 3
+    const type = currentMenu.value.menuType
     await updateMenuApi({
       id: menuForm.id,
       menuName: menuForm.menuName.trim(),
-      iconName: isButton ? undefined : menuForm.iconName.trim() || undefined,
-      visibleFlag: isButton ? undefined : menuForm.visibleFlag,
+      iconName: type === 2 ? menuForm.iconName.trim() || undefined : undefined,
       sortOrder: menuForm.sortOrder,
-      statusFlag: menuForm.statusFlag,
+      statusFlag: type === 1 ? undefined : menuForm.statusFlag,
       remarkText: menuForm.remarkText.trim()
     })
     ElMessage.success('菜单配置已更新并实时生效')
@@ -123,7 +127,7 @@ onMounted(() => {
       <div class="tpcm-toolbar-left">
         <el-input
           v-model="keyword"
-          placeholder="搜索菜单名称 / 权限码 / 路由"
+          placeholder="搜索菜单名称 / 权限码"
           clearable
           style="width: 240px"
           @keyup.enter="loadMenuTree"
@@ -145,7 +149,7 @@ onMounted(() => {
         size="small"
         :tree-props="{ children: 'children' }"
       >
-        <el-table-column prop="menuName" label="菜单 / 权限名称" min-width="180">
+        <el-table-column prop="menuName" label="菜单 / 权限名称" min-width="200">
           <template #default="{ row }">
             <strong>{{ row.menuName }}</strong>
           </template>
@@ -159,27 +163,9 @@ onMounted(() => {
           </template>
         </el-table-column>
 
-        <el-table-column prop="permCode" label="权限标识码" min-width="155" show-overflow-tooltip>
-          <template #default="{ row }">
-            <span class="tpcm-mono">{{ row.permCode || '-' }}</span>
-          </template>
-        </el-table-column>
+        <el-table-column prop="sortOrder" label="排序" width="72" align="center" />
 
-        <el-table-column prop="routePath" label="路由地址" min-width="145" show-overflow-tooltip>
-          <template #default="{ row }">
-            <span class="tpcm-mono">{{ row.routePath || '-' }}</span>
-          </template>
-        </el-table-column>
-
-        <el-table-column prop="componentPath" label="视图组件路径" min-width="195" show-overflow-tooltip>
-          <template #default="{ row }">
-            <span class="tpcm-mono">{{ row.componentPath || '-' }}</span>
-          </template>
-        </el-table-column>
-
-        <el-table-column prop="sortOrder" label="排序" width="64" align="center" />
-
-        <el-table-column label="状态" width="78" align="center">
+        <el-table-column label="状态" width="90" align="center">
           <template #default="{ row }">
             <DictTag
               code="sys_common_status"
@@ -187,6 +173,12 @@ onMounted(() => {
               :fallback-label="row.statusFlag === 1 ? '正常启用' : '已停用'"
               :fallback-type="row.statusFlag === 1 ? 'success' : 'danger'"
             />
+          </template>
+        </el-table-column>
+
+        <el-table-column prop="remarkText" label="备注说明" min-width="220" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span>{{ row.remarkText || '-' }}</span>
           </template>
         </el-table-column>
 
@@ -206,7 +198,7 @@ onMounted(() => {
       </el-table>
     </div>
 
-    <el-dialog v-model="dialogVisible" title="编辑菜单与权限" width="540px" destroy-on-close>
+    <el-dialog v-model="dialogVisible" title="编辑菜单与权限" width="520px" destroy-on-close>
       <el-descriptions
         v-if="currentMenu"
         :column="1"
@@ -221,12 +213,6 @@ onMounted(() => {
         </el-descriptions-item>
         <el-descriptions-item label="权限标识码">
           <span class="tpcm-mono">{{ currentMenu.permCode || '-' }}</span>
-        </el-descriptions-item>
-        <el-descriptions-item v-if="currentMenu.menuType !== 3" label="路由地址">
-          <span class="tpcm-mono">{{ currentMenu.routePath || '-' }}</span>
-        </el-descriptions-item>
-        <el-descriptions-item v-if="currentMenu.menuType === 2" label="视图组件">
-          <span class="tpcm-mono">{{ currentMenu.componentPath || '-' }}</span>
         </el-descriptions-item>
       </el-descriptions>
 
@@ -260,24 +246,15 @@ onMounted(() => {
           </el-col>
         </el-row>
 
-        <el-row :gutter="12">
-          <el-col v-if="currentMenu?.menuType !== 3" :span="12">
-            <el-form-item label="侧栏显示">
-              <el-radio-group v-model="menuForm.visibleFlag">
-                <el-radio :value="1">显示</el-radio>
-                <el-radio :value="0">隐藏</el-radio>
-              </el-radio-group>
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="启用状态">
-              <el-radio-group v-model="menuForm.statusFlag">
-                <el-radio :value="1">启用</el-radio>
-                <el-radio :value="0">停用</el-radio>
-              </el-radio-group>
-            </el-form-item>
-          </el-col>
-        </el-row>
+        <el-form-item v-if="currentMenu?.menuType !== 1" label="启用状态">
+          <el-radio-group v-model="menuForm.statusFlag" :disabled="isSelfLockProtected">
+            <el-radio :value="1">启用</el-radio>
+            <el-radio :value="0">停用</el-radio>
+          </el-radio-group>
+          <div v-if="isSelfLockProtected" class="tpcm-form-tip">
+            菜单管理入口受保护，不允许停用
+          </div>
+        </el-form-item>
 
         <el-form-item label="备注说明">
           <el-input v-model="menuForm.remarkText" type="textarea" :rows="2" maxlength="500" />

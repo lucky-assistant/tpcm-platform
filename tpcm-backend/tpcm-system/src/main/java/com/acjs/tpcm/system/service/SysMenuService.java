@@ -50,6 +50,8 @@ public class SysMenuService {
 
     private static final Logger log = LoggerFactory.getLogger(SysMenuService.class);
     private static final int MAX_TREE_DEPTH = 32;
+    /** 菜单管理自身入口权限码，禁止停用以防管理员误操作自锁 */
+    private static final Set<String> SELF_LOCK_PROTECTED_PERMS = Set.of("sys:menu:view", "sys:menu:update");
 
     private final SysMenuMapper menuMapper;
     private final SysRoleMenuMapper roleMenuMapper;
@@ -175,8 +177,16 @@ public class SysMenuService {
             throw new BizException("当前平台授权未包含目标菜单所属功能模块，不允许修改");
         }
         assertMenuUpdateAllowed(current, operator);
+        if (Integer.valueOf(0).equals(dto.getStatusFlag())) {
+            if (Integer.valueOf(1).equals(current.getMenuType())) {
+                throw new BizException("一级目录仅作为分组容器不允许停用，如需隐藏请停用其下对应页面菜单");
+            }
+            if (SELF_LOCK_PROTECTED_PERMS.contains(StringUtils.trimToNull(current.getPermCode()))) {
+                throw new BizException("系统菜单管理入口受保护，不允许停用");
+            }
+        }
 
-        // 三、核心写入：仅更新 6 个安全展示与开关字段，技术关键字段与 licenseModule 强制保留库中原值
+        // 三、核心写入：仅更新安全展示与开关字段，技术关键字段、visibleFlag 与 licenseModule 强制保留库中原值
         Integer oldStatus = current.getStatusFlag();
         applyEditableFieldsToEntity(dto, current);
         menuMapper.updateById(current);
@@ -443,17 +453,15 @@ public class SysMenuService {
 
     private void applyEditableFieldsToEntity(MenuSaveDTO dto, SysMenu entity) {
         entity.setMenuName(dto.getMenuName().trim());
-        boolean isButton = Integer.valueOf(3).equals(entity.getMenuType());
-        if (!isButton) {
+        int type = entity.getMenuType() == null ? 0 : entity.getMenuType();
+        if (type == 2) {
             entity.setIconName(StringUtils.trimToNull(dto.getIconName()));
-            if (dto.getVisibleFlag() != null) {
-                entity.setVisibleFlag(dto.getVisibleFlag());
-            }
         }
         if (dto.getSortOrder() != null) {
             entity.setSortOrder(dto.getSortOrder());
         }
-        if (dto.getStatusFlag() != null) {
+        // 一级目录不允许停用，visibleFlag 属于出厂配置，始终保留库中原值
+        if (type != 1 && dto.getStatusFlag() != null) {
             entity.setStatusFlag(dto.getStatusFlag());
         }
         entity.setRemarkText(StringUtils.trimToNull(dto.getRemarkText()));

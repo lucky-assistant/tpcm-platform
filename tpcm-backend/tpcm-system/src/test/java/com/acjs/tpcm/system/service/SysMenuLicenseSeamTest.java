@@ -257,7 +257,6 @@ class SysMenuLicenseSeamTest {
         updateDto.setMenuName("第三方凭证管理");
         updateDto.setSortOrder(8);
         updateDto.setStatusFlag(1);
-        updateDto.setVisibleFlag(1);
         menuService.saveMenu(updateDto);
 
         assertEquals("第三方凭证管理", existingOpenApp.getMenuName());

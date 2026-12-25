@@ -280,7 +280,7 @@ X-Signature = HMAC_SM3_HEX(AppSecret, CanonicalString)
 | | `GET /tpcm/system/roles/{roleId}/perm-ids` & `/dept-ids` | `sys:role:view` | 查询指定角色已勾选权限 ID 与自定义部门 ID（防越权探测） |
 | | `PUT / POST /tpcm/system/roles/grant-perms` | `sys:role:grant` | 保存角色三级权限树授权并在提交后踢出受影响在线会话 |
 | **菜单与权限** | `GET /tpcm/system/menus/tree` | `sys:menu:view` | 查询管理端菜单与按钮权限树（前端页面路由 `/system/menu`，非超管收敛至自身子树） |
-| | `PUT /tpcm/system/menus` | `sys:menu:update` | 受控运维：仅编辑已有菜单名称、图标、排序、可见性与启停状态，禁止新增/删除或修改技术关键字段与授权模块 |
+| | `PUT /tpcm/system/menus` | `sys:menu:update` | 受控运维：仅编辑已有菜单名称、图标（页面）、排序、备注与启停状态（一级目录与菜单管理入口禁停用；锁定 `visibleFlag`、技术关键字段与授权模块） |
 | **数据字典** | `GET / POST / PUT / DELETE /tpcm/system/dicts/types` | `sys:dict:*` | 字典类型增删改查 |
 | | `GET / POST / PUT / DELETE /tpcm/system/dicts/items` | `sys:dict:*` | 字典数据项增删改查（含 `tagStyle` 标签颜色白名单校验） |
 | | `GET /tpcm/system/dicts/data/{dictCode}` | 登录态 | 业务页面按字典编码读取缓存字典项 |

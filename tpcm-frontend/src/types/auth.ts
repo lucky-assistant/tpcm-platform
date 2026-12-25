@@ -45,14 +45,13 @@ export interface MenuTreeVO {
   children?: MenuTreeVO[]
 }
 
-/** 菜单受控编辑入参（禁止修改 parentId、menuType、permCode、routePath、componentPath 与授权模块） */
+/** 菜单受控编辑入参（仅允许展示属性与非目录/非入口启停；技术字段、visibleFlag 与授权模块均锁定不可改） */
 export interface MenuSaveDTO {
   id: string
   menuName: string
   iconName?: string
-  visibleFlag?: number
   sortOrder: number
-  statusFlag: number
+  statusFlag?: number
   remarkText?: string
 }
 

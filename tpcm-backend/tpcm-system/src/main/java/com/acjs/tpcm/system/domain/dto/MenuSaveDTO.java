@@ -8,8 +8,8 @@ import jakarta.validation.constraints.Size;
 /**
  * 动态菜单受控编辑入参
  * <p>
- * 仅允许维护展示属性与启停状态；parentId、menuType、permCode、routePath、componentPath 与 licenseModule
- * 属于出厂技术与授权边界元数据，严禁通过 HTTP 接口新增或修改。
+ * 仅允许维护展示属性与启停状态；parentId、menuType、permCode、routePath、componentPath、visibleFlag 与 licenseModule
+ * 属于出厂技术与授权边界元数据，严禁通过 HTTP 接口新增、删除或修改。
  * </p>
  */
 public class MenuSaveDTO {
@@ -22,10 +22,6 @@ public class MenuSaveDTO {
 
     @Size(max = 64, message = "图标名称不能超过64个字符")
     private String iconName;
-
-    @Min(value = 0, message = "显示标记只能为 0 或 1")
-    @Max(value = 1, message = "显示标记只能为 0 或 1")
-    private Integer visibleFlag;
 
     private Integer sortOrder;
 
@@ -58,14 +54,6 @@ public class MenuSaveDTO {
 
     public void setIconName(String iconName) {
         this.iconName = iconName;
-    }
-
-    public Integer getVisibleFlag() {
-        return visibleFlag;
-    }
-
-    public void setVisibleFlag(Integer visibleFlag) {
-        this.visibleFlag = visibleFlag;
     }
 
     public Integer getSortOrder() {

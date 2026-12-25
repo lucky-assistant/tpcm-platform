@@ -353,11 +353,11 @@ class RbacFourScenarioAcceptanceTest {
         assertTrue(sysAdminManageMenuIds.contains(30105L));  // 组织部门
         assertFalse(sysAdminManageMenuIds.contains(30210L)); // 审计日志查询（无权）
 
-        // 5.1 禁止隐藏含他人子权限的共享目录「系统核心管理」
+        // 5.1 禁止非超管修改含他人子权限的共享目录「系统核心管理」
         MenuSaveDTO hideSharedDir = new MenuSaveDTO();
         hideSharedDir.setId(30100L);
         hideSharedDir.setMenuName("系统核心管理");
-        hideSharedDir.setVisibleFlag(0);
+        hideSharedDir.setSortOrder(99);
         hideSharedDir.setStatusFlag(1);
         assertThrows(BizException.class, () -> menuService.saveMenu(hideSharedDir));
 
