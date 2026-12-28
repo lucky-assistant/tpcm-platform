@@ -56,10 +56,6 @@ function isBuiltinItem(row?: DictItemVO | null): boolean {
   return Boolean(row && row.builtinFlag === 1)
 }
 
-function isSystemCoreDict(dictCode?: string): boolean {
-  return isBuiltinDict(dictCode)
-}
-
 const typeKeyword = ref('')
 const typeLoading = ref(false)
 const dictTypes = ref<DictTypeVO[]>([])
@@ -382,18 +378,22 @@ onMounted(() => {
               :current-row-key="currentType?.id"
               @row-click="handleSelectType"
             >
-            <el-table-column prop="dictName" label="字典名称" min-width="125">
+            <el-table-column prop="dictName" label="字典名称" min-width="145">
               <template #default="{ row }">
-                <span>{{ row.dictName }}</span>
-                <el-tag
-                  v-if="isBuiltinType(row)"
-                  type="info"
-                  size="small"
-                  effect="plain"
-                  style="margin-left: 6px"
-                >
-                  内置
-                </el-tag>
+                <div class="dict-name-cell">
+                  <el-tooltip :content="row.dictName" placement="top" :show-after="300">
+                    <span class="dict-name-text">{{ row.dictName }}</span>
+                  </el-tooltip>
+                  <el-tag
+                    v-if="isBuiltinType(row)"
+                    type="info"
+                    size="small"
+                    effect="plain"
+                    class="dict-builtin-tag"
+                  >
+                    内置
+                  </el-tag>
+                </div>
               </template>
             </el-table-column>
             <el-table-column prop="dictCode" label="字典编码" min-width="135">
@@ -470,18 +470,20 @@ onMounted(() => {
             <el-table v-loading="itemLoading" :data="dictItems" border stripe height="100%">
             <el-table-column label="字典标签" min-width="145">
               <template #default="{ row }">
-                <el-tag :type="safeTagType(row.tagStyle)" size="small">
-                  {{ row.itemLabel }}
-                </el-tag>
-                <el-tag
-                  v-if="isBuiltinItem(row)"
-                  type="info"
-                  size="small"
-                  effect="plain"
-                  style="margin-left: 6px"
-                >
-                  内置
-                </el-tag>
+                <div class="dict-name-cell">
+                  <el-tag :type="safeTagType(row.tagStyle)" size="small" class="dict-label-tag">
+                    {{ row.itemLabel }}
+                  </el-tag>
+                  <el-tag
+                    v-if="isBuiltinItem(row)"
+                    type="info"
+                    size="small"
+                    effect="plain"
+                    class="dict-builtin-tag"
+                  >
+                    内置
+                  </el-tag>
+                </div>
               </template>
             </el-table-column>
             <el-table-column prop="itemValue" label="存储键值" min-width="100">
@@ -601,11 +603,7 @@ onMounted(() => {
             v-if="isItemEdit && isEditingBuiltinItem"
             style="font-size: 12px; color: var(--el-text-color-secondary); margin-top: 4px"
           >
-            {{
-              isSystemCoreDict(itemForm.dictCode)
-                ? '系统核心内置项锁定键值与启用状态，仅可修改展示标签、颜色、排序及备注'
-                : '内置项锁定存储键值与删除，可通过停用控制业务可见性'
-            }}
+            内置数据项锁定存储键值与启用状态，仅可修改展示标签、颜色、排序及备注
           </div>
         </el-form-item>
         <el-form-item label="标签颜色" prop="tagStyle">
@@ -633,7 +631,7 @@ onMounted(() => {
             <el-form-item label="启用状态">
               <el-radio-group
                 v-model="itemForm.statusFlag"
-                :disabled="isItemEdit && isEditingBuiltinItem && isSystemCoreDict(itemForm.dictCode)"
+                :disabled="isItemEdit && isEditingBuiltinItem"
               >
                 <el-radio :value="1">启用</el-radio>
                 <el-radio :value="0">停用</el-radio>
@@ -652,3 +650,24 @@ onMounted(() => {
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.dict-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dict-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.dict-builtin-tag,
+.dict-label-tag {
+  flex-shrink: 0;
+}
+</style>

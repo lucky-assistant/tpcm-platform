@@ -325,7 +325,7 @@ class SysDictAndConfigServiceTest {
         assertDoesNotThrow(() -> dictService.saveDictItem(editCoreVisual));
         assertEquals("执行成功", coreItem.getItemLabel());
 
-        // 4. 非核心内置字典项（如 biz_action_switch, builtinFlag=1）：禁止删/改键值，但允许启停
+        // 4. 任意其他内置字典项（builtinFlag=1）：规则统一，同样禁止删/改键值/停用
         SysDictItem bizItem = new SysDictItem();
         bizItem.setId(71101L);
         bizItem.setDictCode("biz_action_switch");
@@ -345,8 +345,7 @@ class SysDictAndConfigServiceTest {
         disableBizItem.setItemValue("read");
         disableBizItem.setTagStyle("primary");
         disableBizItem.setStatusFlag(0);
-        assertDoesNotThrow(() -> dictService.saveDictItem(disableBizItem));
-        assertEquals(0, bizItem.getStatusFlag());
+        assertThrows(BizException.class, () -> dictService.saveDictItem(disableBizItem));
 
         // 5. 挂在核心内置字典下的人工新增项（builtinFlag=0）：允许编辑、停用和删除
         SysDictItem customUnderCore = new SysDictItem();

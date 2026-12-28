@@ -31,13 +31,12 @@ import java.util.Set;
  * <p>
  * 契约与不变量：
  * 1. 字典编码统一归一化为小写，未逻辑删除范围内唯一；
- * 2. 行级 {@code builtin_flag = 1} 控制防误删与防改码：内置字典类型禁止删除、改码或停用；
- *    内置字典项禁止删除或修改存储键值；人工新增记录强制写入 {@code builtin_flag = 0}，随时允许删除；
- * 3. 核心系统字典（{@link #BUILTIN_DICT_CODES}）的内置数据项额外禁止停用，避免全站状态/审计标签失效；
- *    非核心内置字典（如业务动作目录）的内置数据项允许启停，以支持通过停用下线枚举；
- * 4. 标签样式 {@code tag_style} 属于字典数据项（{@code sys_dict_item}），全站 {@code DictTag} 组件按此渲染语义颜色，
+ * 2. 行级 {@code builtin_flag = 1} 统一控制防误删、防改码与防停用：内置字典类型禁止删除、改码或停用；
+ *    内置字典项统一禁止删除、修改存储键值或停用（仅可调整展示标签、颜色、排序与备注）；
+ *    人工新增记录强制写入 {@code builtin_flag = 0}，随时允许修改、停用与删除；
+ * 3. 标签样式 {@code tag_style} 属于字典数据项（{@code sys_dict_item}），全站 {@code DictTag} 组件按此渲染语义颜色，
  *    仅允许 Element Plus 支持的五种语义值（{@link #VALID_TAG_STYLES}），空值默认回落为 {@code primary}；
- * 5. 启用态字典项按 {@code tpcm:dict:{dictCode}} 缓存在 Redis（6 小时 TTL），写操作均在事务提交后清理缓存，避免脏读。
+ * 4. 启用态字典项按 {@code tpcm:dict:{dictCode}} 缓存在 Redis（6 小时 TTL），写操作均在事务提交后清理缓存，避免脏读。
  * </p>
  */
 @Service
@@ -345,8 +344,8 @@ public class SysDictService {
             if (!current.getItemValue().equals(itemValue)) {
                 throw new BizException("内置字典项 [" + current.getItemLabel() + "] 的存储键值不允许修改");
             }
-            if (isSystemCoreDict(targetDictCode) && dto.getStatusFlag() != null && dto.getStatusFlag() == 0) {
-                throw new BizException("系统核心内置字典项 [" + current.getItemLabel() + "] 不允许停用");
+            if (dto.getStatusFlag() != null && dto.getStatusFlag() == 0) {
+                throw new BizException("内置字典项 [" + current.getItemLabel() + "] 不允许停用");
             }
         }
         long dupCount = dictItemMapper.selectCount(new LambdaQueryWrapper<SysDictItem>()
