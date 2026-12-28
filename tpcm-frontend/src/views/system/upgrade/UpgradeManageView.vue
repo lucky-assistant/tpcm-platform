@@ -371,7 +371,7 @@ onMounted(() => {
             v-model="expectedSha256"
             clearable
             :disabled="uploading"
-            placeholder="选填，输入 SHA-256 摘要用于校验文件完整性"
+            placeholder="选填，输入文件完整性校验摘要"
           />
         </el-form-item>
 
