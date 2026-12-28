@@ -389,7 +389,7 @@ onMounted(() => {
     </div>
 
     <!-- 受控编辑弹窗 -->
-    <el-dialog v-model="editVisible" title="调整定时任务配置" width="580px" destroy-on-close>
+    <el-dialog v-model="editVisible" title="调整定时任务配置" width="580px" destroy-on-close :close-on-click-modal="false">
       <el-form
         v-if="currentJob"
         ref="formRef"

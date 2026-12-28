@@ -626,6 +626,7 @@ onMounted(() => {
       :title="isEdit ? '编辑用户信息' : '新增系统用户'"
       width="540px"
       destroy-on-close
+      :close-on-click-modal="false"
     >
       <el-form
         ref="userFormRef"

@@ -626,6 +626,7 @@ onMounted(() => {
       :title="isEdit ? '编辑角色信息' : '新建系统角色'"
       width="460px"
       destroy-on-close
+      :close-on-click-modal="false"
     >
       <el-form ref="roleFormRef" :model="roleForm" :rules="roleRules" label-width="90px">
         <el-form-item label="角色编码" prop="roleCode">

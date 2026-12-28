@@ -344,7 +344,7 @@ onMounted(() => {
       title="上传标准系统升级包"
       width="520px"
       destroy-on-close
-      :close-on-click-modal="!uploading"
+      :close-on-click-modal="false"
       :close-on-press-escape="!uploading"
       :show-close="!uploading"
     >

@@ -198,7 +198,7 @@ onMounted(() => {
       </el-table>
     </div>
 
-    <el-dialog v-model="dialogVisible" title="编辑菜单与权限" width="520px" destroy-on-close>
+    <el-dialog v-model="dialogVisible" title="编辑菜单与权限" width="520px" destroy-on-close :close-on-click-modal="false">
       <el-descriptions
         v-if="currentMenu"
         :column="1"

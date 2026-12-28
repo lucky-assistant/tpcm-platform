@@ -270,6 +270,7 @@ onMounted(() => {
       :title="isEdit ? '编辑部门信息' : '新增组织部门'"
       width="480px"
       destroy-on-close
+      :close-on-click-modal="false"
     >
       <el-form ref="formRef" :model="deptForm" :rules="rules" label-width="90px">
         <el-form-item v-if="!isEditingRoot" label="上级部门" prop="parentId">

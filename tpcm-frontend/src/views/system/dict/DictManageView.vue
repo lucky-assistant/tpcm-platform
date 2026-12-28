@@ -503,6 +503,7 @@ onMounted(() => {
       :title="isTypeEdit ? '编辑字典类型' : '新增字典类型'"
       width="460px"
       destroy-on-close
+      :close-on-click-modal="false"
     >
       <el-form ref="typeFormRef" :model="typeForm" :rules="typeRules" label-width="90px">
         <el-form-item label="字典编码" prop="dictCode">
@@ -537,6 +538,7 @@ onMounted(() => {
       :title="isItemEdit ? '编辑字典数据项' : '新增字典数据项'"
       width="460px"
       destroy-on-close
+      :close-on-click-modal="false"
     >
       <el-form ref="itemFormRef" :model="itemForm" :rules="itemRules" label-width="90px">
         <el-form-item label="所属字典">

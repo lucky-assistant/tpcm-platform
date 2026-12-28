@@ -363,7 +363,7 @@ onUnmounted(() => {
     </div>
 
     <!-- 实时通知测试弹窗（默认隐藏，双击顶部通道状态标签唤出） -->
-    <el-dialog v-model="sseTestVisible" title="实时通知测试" width="480px" destroy-on-close>
+    <el-dialog v-model="sseTestVisible" title="实时通知测试" width="480px" destroy-on-close :close-on-click-modal="false">
       <el-form :model="sseTestForm" label-width="88px">
         <el-form-item label="通道状态">
           <el-tag :type="sseConnected ? 'success' : 'info'" size="small" effect="plain">

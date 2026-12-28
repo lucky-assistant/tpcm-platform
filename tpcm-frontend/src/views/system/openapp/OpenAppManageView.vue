@@ -345,6 +345,7 @@ onMounted(() => {
       :title="isEdit ? '配置第三方应用访问策略' : '创建第三方应用接入凭证'"
       width="560px"
       destroy-on-close
+      :close-on-click-modal="false"
     >
       <el-form ref="formRef" :model="appForm" :rules="rules" label-width="115px">
         <el-form-item label="应用名称" prop="appName">
