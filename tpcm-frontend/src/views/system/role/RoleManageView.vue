@@ -482,7 +482,7 @@ onMounted(() => {
               </template>
             </el-table-column>
 
-            <el-table-column label="状态" width="70" align="center">
+            <el-table-column label="状态" width="98" align="center">
               <template #default="{ row }">
                 <DictTag
                   code="sys_common_status"
@@ -493,7 +493,7 @@ onMounted(() => {
               </template>
             </el-table-column>
 
-            <el-table-column label="操作" width="115" fixed="right">
+            <el-table-column label="操作" width="100" fixed="right">
               <template #default="{ row }">
                 <el-button
                   v-if="

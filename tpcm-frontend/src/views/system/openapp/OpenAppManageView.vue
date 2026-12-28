@@ -294,7 +294,7 @@ onMounted(() => {
           </template>
         </el-table-column>
 
-        <el-table-column label="状态" width="85" align="center">
+        <el-table-column label="状态" width="100" align="center">
           <template #default="{ row }">
             <DictTag
               code="sys_common_status"
@@ -305,36 +305,38 @@ onMounted(() => {
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="195" fixed="right">
+        <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
-            <el-button
-              v-perm="'sys:openapp:update'"
-              type="primary"
-              link
-              size="small"
-              @click="openEditDialog(row)"
-            >
-              配置策略
-            </el-button>
-            <el-button
-              v-perm="'sys:openapp:update'"
-              type="warning"
-              link
-              size="small"
-              :icon="Key"
-              @click="handleRotateSecret(row)"
-            >
-              重置密钥
-            </el-button>
-            <el-button
-              v-perm="'sys:openapp:delete'"
-              type="danger"
-              link
-              size="small"
-              @click="handleDelete(row)"
-            >
-              删除
-            </el-button>
+            <div class="row-actions">
+              <el-button
+                v-perm="'sys:openapp:update'"
+                type="primary"
+                link
+                size="small"
+                @click="openEditDialog(row)"
+              >
+                配置策略
+              </el-button>
+              <el-button
+                v-perm="'sys:openapp:update'"
+                type="warning"
+                link
+                size="small"
+                :icon="Key"
+                @click="handleRotateSecret(row)"
+              >
+                重置密钥
+              </el-button>
+              <el-button
+                v-perm="'sys:openapp:delete'"
+                type="danger"
+                link
+                size="small"
+                @click="handleDelete(row)"
+              >
+                删除
+              </el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -522,5 +524,16 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 </style>

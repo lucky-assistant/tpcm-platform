@@ -167,7 +167,7 @@ onMounted(() => {
 
         <el-table-column prop="sortOrder" label="排序" width="72" align="center" />
 
-        <el-table-column label="状态" width="90" align="center">
+        <el-table-column label="状态" width="98" align="center">
           <template #default="{ row }">
             <DictTag
               code="sys_common_status"
