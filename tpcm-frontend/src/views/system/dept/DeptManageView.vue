@@ -176,7 +176,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="tpcm-page">
+  <div class="tpcm-page tpcm-page-full">
     <div class="tpcm-card tpcm-toolbar">
       <div class="tpcm-toolbar-left">
         <el-input
@@ -197,16 +197,18 @@ onMounted(() => {
       </div>
     </div>
 
-    <div class="tpcm-card">
-      <el-table
-        v-loading="loading"
-        :data="deptTree"
-        row-key="id"
-        default-expand-all
-        border
-        stripe
-        :tree-props="{ children: 'children' }"
-      >
+    <div class="tpcm-card tpcm-card-fill">
+      <div class="tpcm-table-wrap">
+        <el-table
+          v-loading="loading"
+          :data="deptTree"
+          row-key="id"
+          default-expand-all
+          border
+          stripe
+          height="100%"
+          :tree-props="{ children: 'children' }"
+        >
         <el-table-column prop="deptName" label="部门名称" min-width="200">
           <template #default="{ row }">
             <strong>{{ row.deptName }}</strong>
@@ -263,6 +265,7 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      </div>
     </div>
 
     <el-dialog

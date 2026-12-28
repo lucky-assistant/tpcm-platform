@@ -419,11 +419,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="tpcm-page">
-    <el-row :gutter="14">
+  <div class="tpcm-page tpcm-page-full">
+    <el-row :gutter="14" class="tpcm-split-row">
       <!-- 左栏：角色列表 -->
-      <el-col :xs="24" :lg="11">
-        <div class="tpcm-card">
+      <el-col :xs="24" :lg="11" class="tpcm-split-col">
+        <div class="tpcm-card tpcm-card-fill">
           <div class="tpcm-toolbar" style="margin-bottom: 12px">
             <div>
               <h3 class="tpcm-section-title">角色列表</h3>
@@ -441,15 +441,18 @@ onMounted(() => {
             </div>
           </div>
 
-          <el-table
-            v-loading="roleLoading"
-            :data="roleList"
-            border
-            highlight-current-row
-            row-key="id"
-            :current-row-key="currentRole?.id"
-            @row-click="handleSelectRole"
-          >
+          <div class="tpcm-table-wrap">
+            <el-table
+              v-loading="roleLoading"
+              :data="roleList"
+              border
+              stripe
+              height="100%"
+              highlight-current-row
+              row-key="id"
+              :current-row-key="currentRole?.id"
+              @row-click="handleSelectRole"
+            >
             <el-table-column prop="roleName" label="角色名称" min-width="115">
               <template #default="{ row }">
                 <strong>{{ row.roleName }}</strong>
@@ -518,12 +521,13 @@ onMounted(() => {
               </template>
             </el-table-column>
           </el-table>
+          </div>
         </div>
       </el-col>
 
       <!-- 右栏：三级权限树勾选面板 -->
-      <el-col :xs="24" :lg="13">
-        <div class="tpcm-card">
+      <el-col :xs="24" :lg="13" class="tpcm-split-col">
+        <div class="tpcm-card tpcm-card-fill">
           <div class="tpcm-toolbar" style="margin-bottom: 12px">
             <div>
               <h3 class="tpcm-section-title">
@@ -719,7 +723,8 @@ onMounted(() => {
   border: 1px solid var(--tpcm-border-color);
   border-radius: var(--tpcm-radius);
   padding: 12px;
-  max-height: 540px;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   background: var(--tpcm-bg-subtle);
 }

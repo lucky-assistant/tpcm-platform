@@ -312,11 +312,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="tpcm-page">
-    <el-row :gutter="14">
+  <div class="tpcm-page tpcm-page-full">
+    <el-row :gutter="14" class="tpcm-split-row">
       <!-- 左栏：字典类型列表 -->
-      <el-col :xs="24" :lg="10">
-        <div class="tpcm-card">
+      <el-col :xs="24" :lg="10" class="tpcm-split-col">
+        <div class="tpcm-card tpcm-card-fill">
           <div class="tpcm-toolbar" style="margin-bottom: 12px">
             <h3 class="tpcm-section-title">字典类型目录</h3>
             <div class="tpcm-toolbar-right">
@@ -352,15 +352,18 @@ onMounted(() => {
             <el-button :icon="Search" @click="loadDictTypes">搜索</el-button>
           </div>
 
-          <el-table
-            v-loading="typeLoading"
-            :data="dictTypes"
-            border
-            highlight-current-row
-            row-key="id"
-            :current-row-key="currentType?.id"
-            @row-click="handleSelectType"
-          >
+          <div class="tpcm-table-wrap">
+            <el-table
+              v-loading="typeLoading"
+              :data="dictTypes"
+              border
+              stripe
+              height="100%"
+              highlight-current-row
+              row-key="id"
+              :current-row-key="currentType?.id"
+              @row-click="handleSelectType"
+            >
             <el-table-column prop="dictName" label="字典名称" min-width="125">
               <template #default="{ row }">
                 <span>{{ row.dictName }}</span>
@@ -415,12 +418,13 @@ onMounted(() => {
               </template>
             </el-table-column>
           </el-table>
+          </div>
         </div>
       </el-col>
 
       <!-- 右栏：选中类型的字典数据项列表 -->
-      <el-col :xs="24" :lg="14">
-        <div class="tpcm-card">
+      <el-col :xs="24" :lg="14" class="tpcm-split-col">
+        <div class="tpcm-card tpcm-card-fill">
           <div class="tpcm-toolbar" style="margin-bottom: 12px">
             <div>
               <h3 class="tpcm-section-title">
@@ -444,7 +448,8 @@ onMounted(() => {
 
           <el-empty v-if="!currentType" description="请先在左侧点击选择一个字典类型" />
 
-          <el-table v-else v-loading="itemLoading" :data="dictItems" border stripe>
+          <div v-else class="tpcm-table-wrap">
+            <el-table v-loading="itemLoading" :data="dictItems" border stripe height="100%">
             <el-table-column label="字典标签" min-width="120">
               <template #default="{ row }">
                 <el-tag :type="safeTagType(row.tagStyle)" size="small">
@@ -493,6 +498,7 @@ onMounted(() => {
               </template>
             </el-table-column>
           </el-table>
+          </div>
         </div>
       </el-col>
     </el-row>

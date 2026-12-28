@@ -196,7 +196,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="tpcm-page-stack">
+  <div class="tpcm-page tpcm-page-full">
     <!-- 顶部版本状态概览卡片 -->
     <div class="tpcm-card">
       <div class="tpcm-toolbar">
@@ -245,8 +245,9 @@ onMounted(() => {
     </div>
 
     <!-- 升级包与历史记录表 -->
-    <div class="tpcm-card">
-      <el-table v-loading="loading" :data="records" border stripe>
+    <div class="tpcm-card tpcm-card-fill">
+      <div class="tpcm-table-wrap">
+        <el-table v-loading="loading" :data="records" border stripe height="100%">
         <el-table-column label="目标版本" width="120">
           <template #default="{ row }">
             <strong class="tpcm-mono">V{{ row.versionNo }}</strong>
@@ -336,6 +337,7 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      </div>
     </div>
 
     <!-- 上传升级包弹窗（上传期间锁定遮罩禁止误关或切页） -->

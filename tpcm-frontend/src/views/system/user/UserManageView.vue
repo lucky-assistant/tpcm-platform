@@ -401,33 +401,35 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="tpcm-page">
-    <el-row :gutter="14">
+  <div class="tpcm-page tpcm-page-full">
+    <el-row :gutter="14" class="tpcm-split-row">
       <!-- 左侧：组织部门筛选树 -->
-      <el-col :xs="24" :lg="5">
-        <div class="tpcm-card" style="height: 100%">
+      <el-col :xs="24" :lg="5" class="tpcm-split-col">
+        <div class="tpcm-card tpcm-card-fill">
           <div class="tpcm-toolbar" style="margin-bottom: 10px">
             <h3 class="tpcm-section-title" style="font-size: 14px">组织部门</h3>
             <el-button v-if="queryParams.deptId" link type="primary" size="small" @click="clearDeptFilter">
               查看全部
             </el-button>
           </div>
-          <el-tree
-            ref="deptTreeRef"
-            :data="deptTree"
-            node-key="id"
-            default-expand-all
-            highlight-current
-            :expand-on-click-node="false"
-            :current-node-key="queryParams.deptId"
-            :props="{ label: 'deptName', children: 'children' }"
-            @node-click="handleDeptNodeClick"
-          />
+          <div class="tpcm-scroll-box">
+            <el-tree
+              ref="deptTreeRef"
+              :data="deptTree"
+              node-key="id"
+              default-expand-all
+              highlight-current
+              :expand-on-click-node="false"
+              :current-node-key="queryParams.deptId"
+              :props="{ label: 'deptName', children: 'children' }"
+              @node-click="handleDeptNodeClick"
+            />
+          </div>
         </div>
       </el-col>
 
       <!-- 右侧：用户检索栏与数据表 -->
-      <el-col :xs="24" :lg="19">
+      <el-col :xs="24" :lg="19" class="tpcm-split-col">
         <!-- 顶部检索与操作工具栏 -->
         <div class="tpcm-card tpcm-toolbar" style="margin-bottom: 14px">
       <div class="tpcm-toolbar-left">
@@ -471,8 +473,9 @@ onMounted(() => {
     </div>
 
     <!-- 用户数据表格 -->
-    <div class="tpcm-card">
-      <el-table v-loading="loading" :data="tableData" border stripe>
+    <div class="tpcm-card tpcm-card-fill">
+      <div class="tpcm-table-wrap">
+        <el-table v-loading="loading" :data="tableData" border stripe height="100%">
         <el-table-column prop="userAccount" label="登录账号" min-width="135">
           <template #default="{ row }">
             <div style="display: flex; align-items: center; gap: 6px">
@@ -482,7 +485,7 @@ onMounted(() => {
           </template>
         </el-table-column>
 
-        <el-table-column prop="userName" label="用户姓名" min-width="105" />
+        <el-table-column prop="userName" label="用户姓名" min-width="125" />
 
         <el-table-column prop="deptName" label="所属部门" min-width="115">
           <template #default="{ row }">{{ row.deptName || '-' }}</template>
@@ -609,6 +612,7 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      </div>
 
       <TablePagination
         v-model:page-num="queryParams.pageNum"

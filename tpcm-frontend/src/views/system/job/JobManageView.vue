@@ -245,8 +245,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="tpcm-page">
-    <div class="tpcm-card tpcm-toolbar" style="margin-bottom: 14px">
+  <div class="tpcm-page tpcm-page-full">
+    <div class="tpcm-card tpcm-toolbar">
       <div class="tpcm-toolbar-left">
         <el-input
           v-model="query.keyword"
@@ -279,8 +279,9 @@ onMounted(() => {
       </div>
     </div>
 
-    <div class="tpcm-card">
-      <el-table v-loading="loading" :data="jobList" border stripe size="small">
+    <div class="tpcm-card tpcm-card-fill">
+      <div class="tpcm-table-wrap">
+        <el-table v-loading="loading" :data="jobList" border stripe size="small" height="100%">
         <el-table-column prop="jobName" label="任务名称" min-width="180" show-overflow-tooltip />
         <el-table-column label="任务编码 / 执行器" min-width="200">
           <template #default="{ row }">
@@ -386,6 +387,7 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      </div>
     </div>
 
     <!-- 受控编辑弹窗 -->

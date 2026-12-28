@@ -212,7 +212,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="tpcm-page">
+  <div class="tpcm-page tpcm-page-full">
     <!-- 顶部接入说明与操作栏 -->
     <div class="tpcm-card">
       <div class="tpcm-toolbar">
@@ -234,8 +234,9 @@ onMounted(() => {
     </div>
 
     <!-- 凭证列表 -->
-    <div class="tpcm-card">
-      <el-table v-loading="loading" :data="appList" border stripe>
+    <div class="tpcm-card tpcm-card-fill">
+      <div class="tpcm-table-wrap">
+        <el-table v-loading="loading" :data="appList" border stripe height="100%">
         <el-table-column prop="appName" label="对接应用名称" min-width="145">
           <template #default="{ row }">
             <strong>{{ row.appName }}</strong>
@@ -337,6 +338,7 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      </div>
     </div>
 
     <!-- 创建 / 配置应用策略弹窗 -->

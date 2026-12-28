@@ -122,7 +122,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="tpcm-page">
+  <div class="tpcm-page tpcm-page-full">
     <div class="tpcm-card tpcm-toolbar">
       <div class="tpcm-toolbar-left">
         <el-input
@@ -138,17 +138,19 @@ onMounted(() => {
       </div>
     </div>
 
-    <div class="tpcm-card">
-      <el-table
-        v-loading="loading"
-        :data="menuTree"
-        row-key="id"
-        default-expand-all
-        border
-        stripe
-        size="small"
-        :tree-props="{ children: 'children' }"
-      >
+    <div class="tpcm-card tpcm-card-fill">
+      <div class="tpcm-table-wrap">
+        <el-table
+          v-loading="loading"
+          :data="menuTree"
+          row-key="id"
+          default-expand-all
+          border
+          stripe
+          size="small"
+          height="100%"
+          :tree-props="{ children: 'children' }"
+        >
         <el-table-column prop="menuName" label="菜单 / 权限名称" min-width="200">
           <template #default="{ row }">
             <strong>{{ row.menuName }}</strong>
@@ -196,6 +198,7 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
+      </div>
     </div>
 
     <el-dialog v-model="dialogVisible" title="编辑菜单与权限" width="520px" destroy-on-close :close-on-click-modal="false">

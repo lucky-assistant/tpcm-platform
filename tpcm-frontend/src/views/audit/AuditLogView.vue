@@ -143,11 +143,12 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="tpcm-page">
-    <div class="tpcm-card">
-      <el-tabs v-model="activeTab" @tab-change="handleTabChange">
+  <div class="tpcm-page tpcm-page-full">
+    <div class="tpcm-card tpcm-card-fill">
+      <el-tabs v-model="activeTab" class="tpcm-full-tabs" @tab-change="handleTabChange">
         <!-- ==================== Tab 1: 系统操作审计 ==================== -->
         <el-tab-pane label="业务操作审计日志" name="oper">
+          <div class="tpcm-tab-panel">
           <div class="tpcm-toolbar" style="margin-bottom: 14px">
             <div class="tpcm-toolbar-left">
               <el-input
@@ -201,7 +202,8 @@ onMounted(() => {
             </div>
           </div>
 
-          <el-table v-loading="operLoading" :data="operList" border stripe size="small">
+          <div class="tpcm-table-wrap">
+            <el-table v-loading="operLoading" :data="operList" border stripe size="small" height="100%">
             <el-table-column prop="traceId" label="链路追踪码 (TraceId)" width="175" show-overflow-tooltip>
               <template #default="{ row }">
                 <span class="tpcm-mono">{{ row.traceId || '-' }}</span>
@@ -259,6 +261,7 @@ onMounted(() => {
               </template>
             </el-table-column>
           </el-table>
+          </div>
 
           <TablePagination
             v-model:page-num="operQuery.pageNum"
@@ -267,10 +270,12 @@ onMounted(() => {
             layout="total, sizes, prev, pager, next"
             @change="fetchOperPage"
           />
+          </div>
         </el-tab-pane>
 
         <!-- ==================== Tab 2: 登录安全审计 ==================== -->
         <el-tab-pane label="登录与会话安全日志" name="login">
+          <div class="tpcm-tab-panel">
           <div class="tpcm-toolbar" style="margin-bottom: 14px">
             <div class="tpcm-toolbar-left">
               <el-input
@@ -302,7 +307,8 @@ onMounted(() => {
             </div>
           </div>
 
-          <el-table v-loading="loginLoading" :data="loginList" border stripe size="small">
+          <div class="tpcm-table-wrap">
+            <el-table v-loading="loginLoading" :data="loginList" border stripe size="small" height="100%">
             <el-table-column prop="traceId" label="TraceId" width="175" show-overflow-tooltip>
               <template #default="{ row }">
                 <span class="tpcm-mono">{{ row.traceId || '-' }}</span>
@@ -331,6 +337,7 @@ onMounted(() => {
             <el-table-column prop="userAgent" label="终端浏览器 UA" min-width="180" show-overflow-tooltip />
             <el-table-column prop="eventTime" label="发生时间" width="165" />
           </el-table>
+          </div>
 
           <TablePagination
             v-model:page-num="loginQuery.pageNum"
@@ -339,6 +346,7 @@ onMounted(() => {
             layout="total, sizes, prev, pager, next"
             @change="fetchLoginPage"
           />
+          </div>
         </el-tab-pane>
       </el-tabs>
     </div>
@@ -400,6 +408,28 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.tpcm-full-tabs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tpcm-full-tabs :deep(.el-tabs__content) {
+  flex: 1;
+  min-height: 0;
+}
+
+.tpcm-full-tabs :deep(.el-tab-pane) {
+  height: 100%;
+}
+
+.tpcm-tab-panel {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
 .tpcm-param-title {
   margin: 16px 0 8px;
   font-size: 13px;

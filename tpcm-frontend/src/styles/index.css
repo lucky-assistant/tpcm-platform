@@ -38,6 +38,75 @@ body,
   padding: 16px 18px;
 }
 
+/* 铺满视口高度与表内滚动通用布局类（保证表头吸顶、分页贴底） */
+.tpcm-page-full {
+  height: calc(100vh - var(--tpcm-header-height) - 40px);
+  min-height: 520px;
+  overflow: hidden;
+}
+
+.tpcm-card-fill {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.tpcm-table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.tpcm-scroll-box {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.el-row.tpcm-split-row,
+.tpcm-split-row {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  flex-wrap: nowrap;
+  align-items: stretch;
+}
+
+.el-col.is-guttered.tpcm-split-col,
+.el-col.tpcm-split-col,
+.tpcm-split-col {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+@media (max-width: 1199px) {
+  .tpcm-page-full {
+    height: auto;
+    overflow: visible;
+  }
+
+  .el-row.tpcm-split-row,
+  .tpcm-split-row {
+    height: auto;
+    flex-wrap: wrap;
+  }
+
+  .el-col.is-guttered.tpcm-split-col,
+  .el-col.tpcm-split-col,
+  .tpcm-split-col {
+    height: auto;
+    margin-bottom: 14px;
+  }
+
+  .tpcm-table-wrap {
+    min-height: 360px;
+  }
+}
+
 /* 搜索筛选工具栏 */
 .tpcm-toolbar {
   display: flex;
@@ -45,6 +114,7 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-shrink: 0;
 }
 
 .tpcm-toolbar-left {
@@ -81,6 +151,7 @@ body,
   display: flex;
   justify-content: flex-end;
   margin-top: 14px;
+  flex-shrink: 0;
 }
 
 /* 表单项下方的辅助说明小字，帮助管理员看懂每一项配置含义 */
