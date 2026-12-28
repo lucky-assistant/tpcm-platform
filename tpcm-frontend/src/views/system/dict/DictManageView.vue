@@ -48,6 +48,18 @@ function isBuiltinDict(dictCode?: string): boolean {
   return Boolean(dictCode && BUILTIN_DICT_CODES.has(dictCode.trim().toLowerCase()))
 }
 
+function isBuiltinType(row?: DictTypeVO | null): boolean {
+  return Boolean(row && (row.builtinFlag === 1 || isBuiltinDict(row.dictCode)))
+}
+
+function isBuiltinItem(row?: DictItemVO | null): boolean {
+  return Boolean(row && row.builtinFlag === 1)
+}
+
+function isSystemCoreDict(dictCode?: string): boolean {
+  return isBuiltinDict(dictCode)
+}
+
 const typeKeyword = ref('')
 const typeLoading = ref(false)
 const dictTypes = ref<DictTypeVO[]>([])
@@ -60,6 +72,7 @@ const cacheRefreshing = ref(false)
 /* ---------------- 字典类型弹窗 ---------------- */
 const typeDialogVisible = ref(false)
 const isTypeEdit = ref(false)
+const isEditingBuiltinType = ref(false)
 const typeSaving = ref(false)
 const typeFormRef = ref<FormInstance>()
 const typeForm = reactive({
@@ -81,6 +94,7 @@ const typeRules: FormRules = {
 /* ---------------- 字典数据项弹窗 ---------------- */
 const itemDialogVisible = ref(false)
 const isItemEdit = ref(false)
+const isEditingBuiltinItem = ref(false)
 const itemSaving = ref(false)
 const itemFormRef = ref<FormInstance>()
 const itemForm = reactive({
@@ -158,6 +172,7 @@ async function handleRefreshCache(): Promise<void> {
 
 function openCreateType(): void {
   isTypeEdit.value = false
+  isEditingBuiltinType.value = false
   typeForm.id = undefined
   typeForm.dictCode = ''
   typeForm.dictName = ''
@@ -168,6 +183,7 @@ function openCreateType(): void {
 
 function openEditType(row: DictTypeVO): void {
   isTypeEdit.value = true
+  isEditingBuiltinType.value = isBuiltinType(row)
   typeForm.id = row.id
   typeForm.dictCode = row.dictCode
   typeForm.dictName = row.dictName
@@ -226,6 +242,7 @@ function handleDeleteType(row: DictTypeVO): void {
 function openCreateItem(): void {
   if (!currentType.value) return
   isItemEdit.value = false
+  isEditingBuiltinItem.value = false
   itemForm.id = undefined
   itemForm.dictCode = currentType.value.dictCode
   itemForm.itemLabel = ''
@@ -239,6 +256,7 @@ function openCreateItem(): void {
 
 function openEditItem(row: DictItemVO): void {
   isItemEdit.value = true
+  isEditingBuiltinItem.value = isBuiltinItem(row)
   itemForm.id = row.id
   itemForm.dictCode = row.dictCode
   itemForm.itemLabel = row.itemLabel
@@ -368,7 +386,7 @@ onMounted(() => {
               <template #default="{ row }">
                 <span>{{ row.dictName }}</span>
                 <el-tag
-                  v-if="isBuiltinDict(row.dictCode)"
+                  v-if="isBuiltinType(row)"
                   type="info"
                   size="small"
                   effect="plain"
@@ -406,7 +424,7 @@ onMounted(() => {
                   编辑
                 </el-button>
                 <el-button
-                  v-if="!isBuiltinDict(row.dictCode)"
+                  v-if="!isBuiltinType(row)"
                   v-perm="'sys:dict:delete'"
                   type="danger"
                   link
@@ -450,10 +468,19 @@ onMounted(() => {
 
           <div v-else class="tpcm-table-wrap">
             <el-table v-loading="itemLoading" :data="dictItems" border stripe height="100%">
-            <el-table-column label="字典标签" min-width="120">
+            <el-table-column label="字典标签" min-width="145">
               <template #default="{ row }">
                 <el-tag :type="safeTagType(row.tagStyle)" size="small">
                   {{ row.itemLabel }}
+                </el-tag>
+                <el-tag
+                  v-if="isBuiltinItem(row)"
+                  type="info"
+                  size="small"
+                  effect="plain"
+                  style="margin-left: 6px"
+                >
+                  内置
                 </el-tag>
               </template>
             </el-table-column>
@@ -487,6 +514,7 @@ onMounted(() => {
                   编辑
                 </el-button>
                 <el-button
+                  v-if="!isBuiltinItem(row)"
                   v-perm="'sys:dict:delete'"
                   type="danger"
                   link
@@ -523,10 +551,19 @@ onMounted(() => {
           <el-input v-model="typeForm.dictName" maxlength="50" placeholder="例如：支付渠道类型" />
         </el-form-item>
         <el-form-item label="启用状态">
-          <el-radio-group v-model="typeForm.statusFlag">
+          <el-radio-group
+            v-model="typeForm.statusFlag"
+            :disabled="isTypeEdit && isEditingBuiltinType"
+          >
             <el-radio :value="1">启用</el-radio>
             <el-radio :value="0">停用</el-radio>
           </el-radio-group>
+          <div
+            v-if="isTypeEdit && isEditingBuiltinType"
+            style="font-size: 12px; color: var(--el-text-color-secondary); margin-top: 4px"
+          >
+            内置字典类型不允许修改编码、停用或删除
+          </div>
         </el-form-item>
         <el-form-item label="备注说明">
           <el-input v-model="typeForm.remarkText" type="textarea" :rows="2" maxlength="200" />
@@ -554,7 +591,22 @@ onMounted(() => {
           <el-input v-model="itemForm.itemLabel" maxlength="50" placeholder="例如：待审批" />
         </el-form-item>
         <el-form-item label="存储键值" prop="itemValue">
-          <el-input v-model="itemForm.itemValue" maxlength="50" placeholder="例如：PENDING 或 1" />
+          <el-input
+            v-model="itemForm.itemValue"
+            :disabled="isItemEdit && isEditingBuiltinItem"
+            maxlength="50"
+            placeholder="例如：PENDING 或 1"
+          />
+          <div
+            v-if="isItemEdit && isEditingBuiltinItem"
+            style="font-size: 12px; color: var(--el-text-color-secondary); margin-top: 4px"
+          >
+            {{
+              isSystemCoreDict(itemForm.dictCode)
+                ? '系统核心内置项锁定键值与启用状态，仅可修改展示标签、颜色、排序及备注'
+                : '内置项锁定存储键值与删除，可通过停用控制业务可见性'
+            }}
+          </div>
         </el-form-item>
         <el-form-item label="标签颜色" prop="tagStyle">
           <el-select v-model="itemForm.tagStyle" style="width: 100%">
@@ -579,7 +631,10 @@ onMounted(() => {
           </el-col>
           <el-col :span="12">
             <el-form-item label="启用状态">
-              <el-radio-group v-model="itemForm.statusFlag">
+              <el-radio-group
+                v-model="itemForm.statusFlag"
+                :disabled="isItemEdit && isEditingBuiltinItem && isSystemCoreDict(itemForm.dictCode)"
+              >
                 <el-radio :value="1">启用</el-radio>
                 <el-radio :value="0">停用</el-radio>
               </el-radio-group>

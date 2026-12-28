@@ -130,6 +130,7 @@ export interface DictTypeVO {
   dictCode: string
   dictName: string
   statusFlag: number
+  builtinFlag?: number
   remarkText?: string
   createTime?: string
 }
@@ -152,6 +153,7 @@ export interface DictItemVO {
   tagStyle: DictTagStyle | string
   sortOrder: number
   statusFlag: number
+  builtinFlag?: number
   remarkText?: string
 }
 

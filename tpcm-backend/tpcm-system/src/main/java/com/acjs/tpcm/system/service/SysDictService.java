@@ -30,10 +30,14 @@ import java.util.Set;
  * 数据字典类型与字典项管理服务。
  * <p>
  * 契约与不变量：
- * 1. 字典编码统一归一化为小写，未逻辑删除范围内唯一；系统内置字典（{@link #BUILTIN_DICT_CODES}）禁止删除或改码；
- * 2. 标签样式 {@code tag_style} 属于字典数据项（{@code sys_dict_item}），全站 {@code DictTag} 组件按此渲染语义颜色，
+ * 1. 字典编码统一归一化为小写，未逻辑删除范围内唯一；
+ * 2. 行级 {@code builtin_flag = 1} 控制防误删与防改码：内置字典类型禁止删除、改码或停用；
+ *    内置字典项禁止删除或修改存储键值；人工新增记录强制写入 {@code builtin_flag = 0}，随时允许删除；
+ * 3. 核心系统字典（{@link #BUILTIN_DICT_CODES}）的内置数据项额外禁止停用，避免全站状态/审计标签失效；
+ *    非核心内置字典（如业务动作目录）的内置数据项允许启停，以支持通过停用下线枚举；
+ * 4. 标签样式 {@code tag_style} 属于字典数据项（{@code sys_dict_item}），全站 {@code DictTag} 组件按此渲染语义颜色，
  *    仅允许 Element Plus 支持的五种语义值（{@link #VALID_TAG_STYLES}），空值默认回落为 {@code primary}；
- * 3. 启用态字典项按 {@code tpcm:dict:{dictCode}} 缓存在 Redis（6 小时 TTL），写操作均在事务提交后清理缓存，避免脏读。
+ * 5. 启用态字典项按 {@code tpcm:dict:{dictCode}} 缓存在 Redis（6 小时 TTL），写操作均在事务提交后清理缓存，避免脏读。
  * </p>
  */
 @Service
@@ -41,13 +45,16 @@ public class SysDictService {
 
     private static final Logger log = LoggerFactory.getLogger(SysDictService.class);
 
-    /** 全站页面与审计报表强依赖的系统内置字典编码，禁止删除或修改编码 */
+    /** 全站页面与审计报表强依赖的系统核心内置字典编码（其内置项额外禁止停用） */
     public static final Set<String> BUILTIN_DICT_CODES = Set.of(
             "sys_common_status",
             "sys_exec_result",
             "sys_audit_action",
             "sys_login_event"
     );
+
+    public static final int BUILTIN_YES = 1;
+    public static final int BUILTIN_NO = 0;
 
     /** 前端 DictTag（el-tag type）允许的语义标签颜色白名单 */
     public static final Set<String> VALID_TAG_STYLES = Set.of(
@@ -128,8 +135,7 @@ public class SysDictService {
         if (type == null) {
             return;
         }
-        String code = normalizeCode(type.getDictCode());
-        if (BUILTIN_DICT_CODES.contains(code)) {
+        if (isBuiltinType(type)) {
             throw new BizException("系统内置字典 [" + type.getDictName() + "] 不允许删除");
         }
         long itemCount = dictItemMapper.selectCount(new LambdaQueryWrapper<SysDictItem>()
@@ -224,6 +230,9 @@ public class SysDictService {
         if (item == null) {
             return;
         }
+        if (isBuiltinItem(item)) {
+            throw new BizException("内置字典项 [" + item.getItemLabel() + "] 不允许删除");
+        }
         dictItemMapper.deleteById(id);
         String codeToEvict = item.getDictCode();
         TransactionUtils.afterCommit(() -> evictDictCache(codeToEvict));
@@ -259,6 +268,8 @@ public class SysDictService {
         entity.setDictCode(code);
         entity.setDictName(dictName);
         entity.setStatusFlag(dto.getStatusFlag() == null ? 1 : dto.getStatusFlag());
+        // 页面人工新增一律标为自定义，确保可随时修正或删除
+        entity.setBuiltinFlag(BUILTIN_NO);
         entity.setRemarkText(StringUtils.trimToNull(dto.getRemarkText()));
         entity.setDeletedId(0L);
         dictTypeMapper.insert(entity);
@@ -271,8 +282,13 @@ public class SysDictService {
             throw new BizException("字典类型不存在");
         }
         String oldCode = current.getDictCode();
-        if (BUILTIN_DICT_CODES.contains(normalizeCode(oldCode)) && !oldCode.equalsIgnoreCase(code)) {
-            throw new BizException("系统内置字典编码 [" + oldCode + "] 不允许修改");
+        if (isBuiltinType(current)) {
+            if (!oldCode.equalsIgnoreCase(code)) {
+                throw new BizException("系统内置字典编码 [" + oldCode + "] 不允许修改");
+            }
+            if (dto.getStatusFlag() != null && dto.getStatusFlag() == 0) {
+                throw new BizException("系统内置字典 [" + current.getDictName() + "] 不允许停用");
+            }
         }
         if (existing != null && !existing.getId().equals(current.getId())) {
             throw new BizException("字典编码 [" + code + "] 已被占用");
@@ -312,6 +328,8 @@ public class SysDictService {
         item.setTagStyle(tagStyle);
         item.setSortOrder(dto.getSortOrder() == null ? 1 : dto.getSortOrder());
         item.setStatusFlag(dto.getStatusFlag() == null ? 1 : dto.getStatusFlag());
+        // 人工新增的字典项强制标为自定义，即使挂在内置字典下也允许删除
+        item.setBuiltinFlag(BUILTIN_NO);
         item.setRemarkText(StringUtils.trimToNull(dto.getRemarkText()));
         dictItemMapper.insert(item);
         return targetDictCode;
@@ -323,6 +341,14 @@ public class SysDictService {
             throw new BizException("字典数据项不存在");
         }
         String targetDictCode = current.getDictCode();
+        if (isBuiltinItem(current)) {
+            if (!current.getItemValue().equals(itemValue)) {
+                throw new BizException("内置字典项 [" + current.getItemLabel() + "] 的存储键值不允许修改");
+            }
+            if (isSystemCoreDict(targetDictCode) && dto.getStatusFlag() != null && dto.getStatusFlag() == 0) {
+                throw new BizException("系统核心内置字典项 [" + current.getItemLabel() + "] 不允许停用");
+            }
+        }
         long dupCount = dictItemMapper.selectCount(new LambdaQueryWrapper<SysDictItem>()
                 .eq(SysDictItem::getDictCode, targetDictCode)
                 .eq(SysDictItem::getItemValue, itemValue)
@@ -350,6 +376,20 @@ public class SysDictService {
 
     private static String normalizeCode(String rawCode) {
         return rawCode == null ? "" : rawCode.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isSystemCoreDict(String dictCode) {
+        return BUILTIN_DICT_CODES.contains(normalizeCode(dictCode));
+    }
+
+    private static boolean isBuiltinType(SysDictType type) {
+        return type != null
+                && ((type.getBuiltinFlag() != null && type.getBuiltinFlag() == BUILTIN_YES)
+                || isSystemCoreDict(type.getDictCode()));
+    }
+
+    private static boolean isBuiltinItem(SysDictItem item) {
+        return item != null && item.getBuiltinFlag() != null && item.getBuiltinFlag() == BUILTIN_YES;
     }
 
     /** 按唯一索引列 dict_code（结合逻辑删除）查询字典类型 */

@@ -222,4 +222,156 @@ class SysDictAndConfigServiceTest {
         assertEquals(1, existing.getStatusFlag());
         verify(dictItemMapper).updateById(existing);
     }
+
+    @Test
+    void shouldEnforceRecordLevelBuiltinProtectionAcrossTypesAndItems() {
+        // 1. 非 sys_* 的内置字典类型（builtinFlag=1）同样禁止删除、改码、停用，但允许改名与备注
+        SysDictType bizBuiltinType = new SysDictType();
+        bizBuiltinType.setId(70005L);
+        bizBuiltinType.setDictCode("biz_action_switch");
+        bizBuiltinType.setDictName("业务动作目录");
+        bizBuiltinType.setStatusFlag(1);
+        bizBuiltinType.setBuiltinFlag(1);
+        when(dictTypeMapper.selectById(70005L)).thenReturn(bizBuiltinType);
+
+        BizException delTypeEx = assertThrows(BizException.class, () -> dictService.deleteDictType(70005L));
+        assertTrue(delTypeEx.getMessage().contains("系统内置字典"));
+
+        DictTypeSaveDTO renameCodeDto = new DictTypeSaveDTO();
+        renameCodeDto.setId(70005L);
+        renameCodeDto.setDictCode("biz_action_renamed");
+        renameCodeDto.setDictName("业务动作目录");
+        renameCodeDto.setStatusFlag(1);
+        assertThrows(BizException.class, () -> dictService.saveDictType(renameCodeDto));
+
+        DictTypeSaveDTO disableTypeDto = new DictTypeSaveDTO();
+        disableTypeDto.setId(70005L);
+        disableTypeDto.setDictCode("biz_action_switch");
+        disableTypeDto.setDictName("业务动作目录");
+        disableTypeDto.setStatusFlag(0);
+        BizException disableTypeEx = assertThrows(BizException.class, () -> dictService.saveDictType(disableTypeDto));
+        assertTrue(disableTypeEx.getMessage().contains("不允许停用"));
+
+        DictTypeSaveDTO editLabelDto = new DictTypeSaveDTO();
+        editLabelDto.setId(70005L);
+        editLabelDto.setDictCode("biz_action_switch");
+        editLabelDto.setDictName("业务动作目录（已更新名称）");
+        editLabelDto.setStatusFlag(1);
+        editLabelDto.setRemarkText("允许调整备注");
+        assertDoesNotThrow(() -> dictService.saveDictType(editLabelDto));
+        assertEquals("业务动作目录（已更新名称）", bizBuiltinType.getDictName());
+
+        // 2. 人工新增字典类型与字典项强制写入 builtinFlag = 0
+        when(dictTypeMapper.selectOne(any())).thenReturn(null);
+        DictTypeSaveDTO newType = new DictTypeSaveDTO();
+        newType.setDictCode("custom_flag_test");
+        newType.setDictName("测试自定义字典");
+        dictService.saveDictType(newType);
+        verify(dictTypeMapper).insert(argThat((SysDictType t) -> Integer.valueOf(0).equals(t.getBuiltinFlag())));
+
+        when(dictTypeMapper.selectCount(any())).thenReturn(1L);
+        when(dictItemMapper.selectCount(any())).thenReturn(0L);
+        DictItemSaveDTO newItem = new DictItemSaveDTO();
+        newItem.setDictCode("sys_audit_action");
+        newItem.setItemLabel("临时扩展动作");
+        newItem.setItemValue("TEMP_EXT");
+        newItem.setTagStyle("info");
+        dictService.saveDictItem(newItem);
+        verify(dictItemMapper).insert(argThat((SysDictItem i) -> Integer.valueOf(0).equals(i.getBuiltinFlag())));
+
+        // 3. 系统核心内置字典项（sys_exec_result, builtinFlag=1）：禁止删、禁止改键值、禁止停用，允许改标签/颜色/排序
+        SysDictItem coreItem = new SysDictItem();
+        coreItem.setId(71003L);
+        coreItem.setDictCode("sys_exec_result");
+        coreItem.setItemLabel("成功");
+        coreItem.setItemValue("1");
+        coreItem.setTagStyle("success");
+        coreItem.setSortOrder(1);
+        coreItem.setStatusFlag(1);
+        coreItem.setBuiltinFlag(1);
+        when(dictItemMapper.selectById(71003L)).thenReturn(coreItem);
+
+        BizException delCoreEx = assertThrows(BizException.class, () -> dictService.deleteDictItem(71003L));
+        assertTrue(delCoreEx.getMessage().contains("不允许删除"));
+        verify(dictItemMapper, never()).deleteById(71003L);
+
+        DictItemSaveDTO mutateVal = new DictItemSaveDTO();
+        mutateVal.setId(71003L);
+        mutateVal.setDictCode("sys_exec_result");
+        mutateVal.setItemLabel("成功");
+        mutateVal.setItemValue("2");
+        mutateVal.setTagStyle("success");
+        BizException mutateValEx = assertThrows(BizException.class, () -> dictService.saveDictItem(mutateVal));
+        assertTrue(mutateValEx.getMessage().contains("存储键值不允许修改"));
+
+        DictItemSaveDTO disableCore = new DictItemSaveDTO();
+        disableCore.setId(71003L);
+        disableCore.setDictCode("sys_exec_result");
+        disableCore.setItemLabel("成功");
+        disableCore.setItemValue("1");
+        disableCore.setTagStyle("success");
+        disableCore.setStatusFlag(0);
+        BizException disableCoreEx = assertThrows(BizException.class, () -> dictService.saveDictItem(disableCore));
+        assertTrue(disableCoreEx.getMessage().contains("不允许停用"));
+
+        DictItemSaveDTO editCoreVisual = new DictItemSaveDTO();
+        editCoreVisual.setId(71003L);
+        editCoreVisual.setDictCode("sys_exec_result");
+        editCoreVisual.setItemLabel("执行成功");
+        editCoreVisual.setItemValue("1");
+        editCoreVisual.setTagStyle("primary");
+        editCoreVisual.setSortOrder(2);
+        editCoreVisual.setStatusFlag(1);
+        assertDoesNotThrow(() -> dictService.saveDictItem(editCoreVisual));
+        assertEquals("执行成功", coreItem.getItemLabel());
+
+        // 4. 非核心内置字典项（如 biz_action_switch, builtinFlag=1）：禁止删/改键值，但允许启停
+        SysDictItem bizItem = new SysDictItem();
+        bizItem.setId(71101L);
+        bizItem.setDictCode("biz_action_switch");
+        bizItem.setItemLabel("读");
+        bizItem.setItemValue("read");
+        bizItem.setTagStyle("primary");
+        bizItem.setSortOrder(1);
+        bizItem.setStatusFlag(1);
+        bizItem.setBuiltinFlag(1);
+        when(dictItemMapper.selectById(71101L)).thenReturn(bizItem);
+
+        assertThrows(BizException.class, () -> dictService.deleteDictItem(71101L));
+        DictItemSaveDTO disableBizItem = new DictItemSaveDTO();
+        disableBizItem.setId(71101L);
+        disableBizItem.setDictCode("biz_action_switch");
+        disableBizItem.setItemLabel("读");
+        disableBizItem.setItemValue("read");
+        disableBizItem.setTagStyle("primary");
+        disableBizItem.setStatusFlag(0);
+        assertDoesNotThrow(() -> dictService.saveDictItem(disableBizItem));
+        assertEquals(0, bizItem.getStatusFlag());
+
+        // 5. 挂在核心内置字典下的人工新增项（builtinFlag=0）：允许编辑、停用和删除
+        SysDictItem customUnderCore = new SysDictItem();
+        customUnderCore.setId(79999L);
+        customUnderCore.setDictCode("sys_audit_action");
+        customUnderCore.setItemLabel("临时扩展");
+        customUnderCore.setItemValue("TEMP_EXT");
+        customUnderCore.setTagStyle("info");
+        customUnderCore.setSortOrder(99);
+        customUnderCore.setStatusFlag(1);
+        customUnderCore.setBuiltinFlag(0);
+        when(dictItemMapper.selectById(79999L)).thenReturn(customUnderCore);
+
+        DictItemSaveDTO editCustom = new DictItemSaveDTO();
+        editCustom.setId(79999L);
+        editCustom.setDictCode("sys_audit_action");
+        editCustom.setItemLabel("临时扩展V2");
+        editCustom.setItemValue("TEMP_EXT_2");
+        editCustom.setTagStyle("warning");
+        editCustom.setStatusFlag(0);
+        assertDoesNotThrow(() -> dictService.saveDictItem(editCustom));
+        assertEquals("TEMP_EXT_2", customUnderCore.getItemValue());
+        assertEquals(0, customUnderCore.getStatusFlag());
+
+        assertDoesNotThrow(() -> dictService.deleteDictItem(79999L));
+        verify(dictItemMapper).deleteById(79999L);
+    }
 }

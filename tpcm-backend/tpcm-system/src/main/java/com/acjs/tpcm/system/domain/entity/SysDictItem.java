@@ -30,6 +30,9 @@ public class SysDictItem extends BaseEntity {
     /** 启用状态（1-启用，0-停用） */
     private Integer statusFlag;
 
+    /** 系统内置标识（1-系统预置内置，0-用户自定义） */
+    private Integer builtinFlag;
+
     /** 备注说明 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String remarkText;
@@ -80,6 +83,14 @@ public class SysDictItem extends BaseEntity {
 
     public void setStatusFlag(Integer statusFlag) {
         this.statusFlag = statusFlag;
+    }
+
+    public Integer getBuiltinFlag() {
+        return builtinFlag;
+    }
+
+    public void setBuiltinFlag(Integer builtinFlag) {
+        this.builtinFlag = builtinFlag;
     }
 
     public String getRemarkText() {

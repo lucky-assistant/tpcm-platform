@@ -193,6 +193,7 @@ CREATE TABLE sys_dict_type (
     dict_code     VARCHAR(64)   NOT NULL,
     dict_name     VARCHAR(100)  NOT NULL,
     status_flag   SMALLINT      NOT NULL DEFAULT 1,
+    builtin_flag  SMALLINT      NOT NULL DEFAULT 0,
     remark_text   VARCHAR(500)  DEFAULT NULL,
     deleted_id    BIGINT        NOT NULL DEFAULT 0,
     create_by     BIGINT        DEFAULT NULL,
@@ -213,6 +214,7 @@ CREATE TABLE sys_dict_item (
     tag_style    VARCHAR(32)   DEFAULT 'primary',
     sort_order   INT           NOT NULL DEFAULT 0,
     status_flag  SMALLINT      NOT NULL DEFAULT 1,
+    builtin_flag SMALLINT      NOT NULL DEFAULT 0,
     remark_text  VARCHAR(500)  DEFAULT NULL,
     create_by    BIGINT        DEFAULT NULL,
     create_time  TIMESTAMP     NOT NULL,
@@ -503,35 +505,36 @@ INSERT INTO sys_config (
 
 -- 7. 预置常用基础数据字典
 INSERT INTO sys_dict_type (
-    id, dict_code, dict_name, status_flag, remark_text, deleted_id, create_by, create_time, update_by, update_time
+    id, dict_code, dict_name, status_flag, builtin_flag, remark_text, deleted_id, create_by, create_time, update_by, update_time
 ) VALUES
-(70001, 'sys_common_status', '通用启停状态', 1, '全站通用启用/停用状态字典',           0, 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(70002, 'sys_exec_result',   '执行结果状态', 1, '审计日志与定时任务执行成功/失败状态', 0, 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(70003, 'sys_audit_action',  '审计操作类型', 1, '操作审计动作分类字典',                0, 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(70004, 'sys_login_event',   '登录安全事件', 1, '登录、锁定、超时及退登安全事件字典',  0, 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00');
+(70001, 'sys_common_status', '通用启停状态', 1, 1, '全站通用启用/停用状态字典',           0, 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(70002, 'sys_exec_result',   '执行结果状态', 1, 1, '审计日志与定时任务执行成功/失败状态', 0, 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(70003, 'sys_audit_action',  '审计操作类型', 1, 1, '操作审计动作分类字典',                0, 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(70004, 'sys_login_event',   '登录安全事件', 1, 1, '登录、锁定、超时及退登安全事件字典',  0, 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00');
 
 INSERT INTO sys_dict_item (
-    id, dict_code, item_label, item_value, tag_style, sort_order, status_flag, remark_text,
+    id, dict_code, item_label, item_value, tag_style, sort_order, status_flag, builtin_flag, remark_text,
     create_by, create_time, update_by, update_time
 ) VALUES
-(71001, 'sys_common_status', '正常启用',   '1',       'success', 1, 1, '启用状态',             10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71002, 'sys_common_status', '已停用',     '0',       'danger',  2, 1, '停用状态',             10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71003, 'sys_exec_result',   '成功',       '1',       'success', 1, 1, '执行成功',             10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71004, 'sys_exec_result',   '失败',       '0',       'danger',  2, 1, '执行异常或失败',       10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71005, 'sys_audit_action',  '新增',       'CREATE',  'primary', 1, 1, '新增记录',             10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71006, 'sys_audit_action',  '修改',       'UPDATE',  'warning', 2, 1, '更新记录',             10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71007, 'sys_audit_action',  '删除',       'DELETE',  'danger',  3, 1, '删除记录',             10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71008, 'sys_audit_action',  '权限授权',   'GRANT',   'success', 4, 1, '分配角色或权限',       10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71009, 'sys_audit_action',  '数据导出',   'EXPORT',  'info',    5, 1, '导出报表数据',         10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71010, 'sys_audit_action',  '第三方调用',   'OPENAPI',         'primary', 6, 1, '外部系统OpenAPI访问',    10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71011, 'sys_login_event',   '登录成功',     'LOGIN_OK',        'success', 1, 1, '认证通过签发会话',       10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71012, 'sys_login_event',   '密码错误',     'PWD_ERR',         'danger',  2, 1, '账号或密码校验失败',     10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71013, 'sys_login_event',   '触发账号锁定', 'ACCOUNT_LOCKED',  'danger',  3, 1, '连续输错密码达到阈值',   10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71014, 'sys_login_event',   '验证码错误',   'CAPTCHA_FAIL',    'warning', 4, 1, '图形验证码校验未通过',   10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71015, 'sys_login_event',   '锁定期拦截',   'LOCKED_REJECT',   'warning', 5, 1, '账号处于锁定期内被拒绝', 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71016, 'sys_login_event',   '停用账号拦截', 'DISABLED_BLOCK',  'danger',  6, 1, '尝试登录已停用账号',     10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71017, 'sys_login_event',   '会话超时退出', 'SESSION_EXPIRED', 'info',    7, 1, '空闲或绝对时长到期退登', 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(71018, 'sys_login_event',   '主动退出登录', 'LOGOUT',          'info',    8, 1, '用户手动注销退出',       10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00');
+(71001, 'sys_common_status', '正常启用',   '1',       'success', 1, 1, 1, '启用状态',             10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71002, 'sys_common_status', '已停用',     '0',       'danger',  2, 1, 1, '停用状态',             10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71003, 'sys_exec_result',   '成功',       '1',       'success', 1, 1, 1, '执行成功',             10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71004, 'sys_exec_result',   '失败',       '0',       'danger',  2, 1, 1, '执行异常或失败',       10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71005, 'sys_audit_action',  '新增',       'CREATE',  'primary', 1, 1, 1, '新增记录',             10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71006, 'sys_audit_action',  '修改',       'UPDATE',  'warning', 2, 1, 1, '更新记录',             10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71007, 'sys_audit_action',  '删除',       'DELETE',  'danger',  3, 1, 1, '删除记录',             10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71008, 'sys_audit_action',  '权限授权',   'GRANT',   'success', 4, 1, 1, '分配角色或权限',       10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71009, 'sys_audit_action',  '数据导出',   'EXPORT',  'info',    5, 1, 1, '导出报表数据',         10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71010, 'sys_audit_action',  '第三方调用',   'OPENAPI',         'primary', 6, 1, 1, '外部系统OpenAPI访问',    10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71019, 'sys_audit_action',  '批量导入',     'IMPORT',          'primary', 7, 1, 1, '批量导入业务数据',       10001, '2026-12-28 16:45:00', 10001, '2026-12-28 16:45:00'),
+(71011, 'sys_login_event',   '登录成功',     'LOGIN_OK',        'success', 1, 1, 1, '认证通过签发会话',       10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71012, 'sys_login_event',   '密码错误',     'PWD_ERR',         'danger',  2, 1, 1, '账号或密码校验失败',     10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71013, 'sys_login_event',   '触发账号锁定', 'ACCOUNT_LOCKED',  'danger',  3, 1, 1, '连续输错密码达到阈值',   10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71014, 'sys_login_event',   '验证码错误',   'CAPTCHA_FAIL',    'warning', 4, 1, 1, '图形验证码校验未通过',   10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71015, 'sys_login_event',   '锁定期拦截',   'LOCKED_REJECT',   'warning', 5, 1, 1, '账号处于锁定期内被拒绝', 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71016, 'sys_login_event',   '停用账号拦截', 'DISABLED_BLOCK',  'danger',  6, 1, 1, '尝试登录已停用账号',     10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71017, 'sys_login_event',   '会话超时退出', 'SESSION_EXPIRED', 'info',    7, 1, 1, '空闲或绝对时长到期退登', 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(71018, 'sys_login_event',   '主动退出登录', 'LOGOUT',          'info',    8, 1, 1, '用户手动注销退出',       10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00');
 
 -- 8. 预置通用定时任务（启动时自动装配所有 job_status = 1 的任务）
 INSERT INTO sys_schedule_job (
