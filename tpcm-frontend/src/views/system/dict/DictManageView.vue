@@ -15,19 +15,13 @@ import {
 } from '@/api/dict'
 import DictTag from '@/components/DictTag.vue'
 import { clearLocalDictCache } from '@/composables/useDict'
+import { BUILTIN_DICT_CODES } from '@/constants/dict'
 import type { DictItemVO, DictTypeVO } from '@/types/api'
 
 /**
  * 数据字典同屏管理页（左类型 + 右字典项）
  * 设计目标：告别点击跳转新页面的繁琐层级，一屏完成字典分类切换与字典键值维护。
  */
-
-const BUILTIN_DICT_CODES = new Set([
-  'sys_common_status',
-  'sys_exec_result',
-  'sys_audit_action',
-  'sys_login_event'
-])
 
 /**
  * 字典数据项标签语义颜色选项（与后端 SysDictService.VALID_TAG_STYLES 及全站 DictTag 组件保持一致）。
@@ -297,7 +291,11 @@ async function submitItem(): Promise<void> {
 }
 
 function handleDeleteItem(row: DictItemVO): void {
-  ElMessageBox.confirm(`确定删除字典项【${row.itemLabel}】吗？`, '删除确认', { type: 'warning' })
+  ElMessageBox.confirm(
+    `确定删除字典项【${row.itemLabel} (${row.itemValue})】吗？若该键值已被历史业务数据引用，建议改用【停用】而非删除，以免历史记录无法正常翻译回显。`,
+    '删除确认',
+    { type: 'warning' }
+  )
     .then(async () => {
       await deleteDictItemApi(row.id)
       clearLocalDictCache(row.dictCode)
@@ -454,7 +452,7 @@ onMounted(() => {
             </div>
 
             <el-button
-              v-if="currentType"
+              v-if="currentType && !isBuiltinType(currentType)"
               v-perm="'sys:dict:create'"
               type="primary"
               :icon="Plus"
@@ -463,6 +461,23 @@ onMounted(() => {
               新增字典项
             </el-button>
           </div>
+
+          <el-alert
+            v-if="currentType && isBuiltinType(currentType)"
+            type="info"
+            :closable="false"
+            show-icon
+            style="margin-bottom: 12px"
+            title="系统内置字典：键值与系统逻辑绑定，仅支持调整展示标签、标签颜色、排序与备注，不支持新增、停用或删除。"
+          />
+          <el-alert
+            v-else-if="currentType && currentType.statusFlag === 0"
+            type="warning"
+            :closable="false"
+            show-icon
+            style="margin-bottom: 12px"
+            title="当前字典类型已停用：业务端将暂不提供该字典的新选项（已有历史数据的回显与导出不受影响），重新启用该类型后将按各数据项自身状态恢复。"
+          />
 
           <el-empty v-if="!currentType" description="请先在左侧点击选择一个字典类型" />
 
@@ -492,9 +507,17 @@ onMounted(() => {
               </template>
             </el-table-column>
             <el-table-column prop="sortOrder" label="排序" width="70" align="center" />
-            <el-table-column label="状态" width="98" align="center">
+            <el-table-column label="状态" width="108" align="center">
               <template #default="{ row }">
+                <el-tooltip
+                  v-if="currentType && currentType.statusFlag === 0 && row.statusFlag === 1"
+                  content="数据项自身为启用态，因所属字典类型已停用而暂不对外生效（历史数据回显不受影响）；重新启用类型后自动恢复"
+                  placement="top"
+                >
+                  <el-tag type="warning" size="small" effect="plain">随类型暂停</el-tag>
+                </el-tooltip>
                 <DictTag
+                  v-else
                   code="sys_common_status"
                   :value="row.statusFlag"
                   effect="plain"
@@ -548,6 +571,12 @@ onMounted(() => {
             :disabled="isTypeEdit"
             placeholder="例如：biz_pay_channel"
           />
+          <div
+            v-if="isTypeEdit"
+            style="font-size: 12px; color: var(--el-text-color-secondary); margin-top: 4px"
+          >
+            字典编码创建后不可修改
+          </div>
         </el-form-item>
         <el-form-item label="字典名称" prop="dictName">
           <el-input v-model="typeForm.dictName" maxlength="50" placeholder="例如：支付渠道类型" />
@@ -581,11 +610,19 @@ onMounted(() => {
     <el-dialog
       v-model="itemDialogVisible"
       :title="isItemEdit ? '编辑字典数据项' : '新增字典数据项'"
-      width="460px"
+      width="520px"
       destroy-on-close
       :close-on-click-modal="false"
     >
       <el-form ref="itemFormRef" :model="itemForm" :rules="itemRules" label-width="90px">
+        <el-alert
+          v-if="currentType && !isBuiltinType(currentType) && currentType.statusFlag === 0"
+          type="warning"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 14px"
+          title="所属字典类型当前已停用，保存后暂不对外生效，待启用该类型后生效。"
+        />
         <el-form-item label="所属字典">
           <span class="tpcm-mono">{{ itemForm.dictCode }}</span>
         </el-form-item>
@@ -595,7 +632,7 @@ onMounted(() => {
         <el-form-item label="存储键值" prop="itemValue">
           <el-input
             v-model="itemForm.itemValue"
-            :disabled="isItemEdit && isEditingBuiltinItem"
+            :disabled="isItemEdit"
             maxlength="50"
             placeholder="例如：PENDING 或 1"
           />
@@ -604,6 +641,12 @@ onMounted(() => {
             style="font-size: 12px; color: var(--el-text-color-secondary); margin-top: 4px"
           >
             内置数据项锁定存储键值与启用状态，仅可修改展示标签、颜色、排序及备注
+          </div>
+          <div
+            v-else-if="isItemEdit"
+            style="font-size: 12px; color: var(--el-text-color-secondary); margin-top: 4px"
+          >
+            存储键值创建后不可修改；如需废弃请停用本项并新建，若误建且未使用可直接删除
           </div>
         </el-form-item>
         <el-form-item label="标签颜色" prop="tagStyle">
@@ -624,13 +667,14 @@ onMounted(() => {
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="显示排序">
-              <el-input-number v-model="itemForm.sortOrder" :min="1" :max="999" />
+              <el-input-number v-model="itemForm.sortOrder" :min="1" :max="999" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item label="启用状态">
               <el-radio-group
                 v-model="itemForm.statusFlag"
+                class="tpcm-radio-inline"
                 :disabled="isItemEdit && isEditingBuiltinItem"
               >
                 <el-radio :value="1">启用</el-radio>

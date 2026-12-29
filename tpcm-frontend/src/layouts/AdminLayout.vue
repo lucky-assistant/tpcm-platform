@@ -126,7 +126,7 @@ const visibleNavGroups = computed<NavGroup[]>(() => {
   groups.push({
     key: 'account',
     title: '个人设置',
-    items: [{ id: 'profile', path: '/profile', title: '个人中心与改密', icon: UserFilled }]
+    items: [{ id: 'profile', path: '/profile', title: '个人中心', icon: UserFilled }]
   })
 
   return groups

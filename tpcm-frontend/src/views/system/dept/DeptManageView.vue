@@ -271,7 +271,7 @@ onMounted(() => {
     <el-dialog
       v-model="dialogVisible"
       :title="isEdit ? '编辑部门信息' : '新增组织部门'"
-      width="480px"
+      width="520px"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -297,12 +297,16 @@ onMounted(() => {
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="显示排序">
-              <el-input-number v-model="deptForm.sortOrder" :min="0" :max="999" />
+              <el-input-number v-model="deptForm.sortOrder" :min="0" :max="999" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item label="部门状态">
-              <el-radio-group v-model="deptForm.statusFlag" :disabled="isEditingRoot">
+              <el-radio-group
+                v-model="deptForm.statusFlag"
+                class="tpcm-radio-inline"
+                :disabled="isEditingRoot"
+              >
                 <el-radio :value="1">启用</el-radio>
                 <el-radio :value="0">停用</el-radio>
               </el-radio-group>

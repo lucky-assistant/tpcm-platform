@@ -14,6 +14,7 @@ import com.acjs.tpcm.system.domain.entity.SysConfig;
 import com.acjs.tpcm.system.domain.entity.SysDictItem;
 import com.acjs.tpcm.system.domain.entity.SysDictType;
 import com.acjs.tpcm.system.domain.entity.SysOperAudit;
+import com.acjs.tpcm.system.domain.vo.DictRuntimeVO;
 import com.acjs.tpcm.system.domain.vo.OperAuditExportVO;
 import com.acjs.tpcm.system.mapper.SysConfigMapper;
 import com.acjs.tpcm.system.mapper.SysDictItemMapper;
@@ -101,11 +102,13 @@ class SysDictAndConfigServiceTest {
         when(dictItemMapper.selectCount(any())).thenReturn(0L);
         assertDoesNotThrow(() -> dictService.deleteDictType(70100L));
         verify(dictTypeMapper).deleteById(70100L);
+        verify(redisUtils).delete("tpcm:dict:v2:biz_order_type");
         verify(redisUtils).delete("tpcm:dict:biz_order_type");
     }
 
     @Test
-    void shouldBlockRenamingBuiltinDictCode() {
+    void shouldBlockRenamingAnyDictCodeAfterCreation() {
+        // 1. 内置字典禁止改码
         SysDictType builtin = new SysDictType();
         builtin.setId(70001L);
         builtin.setDictCode("sys_common_status");
@@ -119,16 +122,41 @@ class SysDictAndConfigServiceTest {
         dto.setDictName("通用启停状态");
 
         BizException ex = assertThrows(BizException.class, () -> dictService.saveDictType(dto));
-        assertTrue(ex.getMessage().contains("系统内置字典编码"));
+        assertTrue(ex.getMessage().contains("创建后不允许修改"));
+        verify(dictTypeMapper, never()).updateById(any(SysDictType.class));
+
+        // 2. 自定义字典同样禁止改码
+        SysDictType custom = new SysDictType();
+        custom.setId(70101L);
+        custom.setDictCode("biz_zone");
+        custom.setDictName("业务区域");
+        custom.setBuiltinFlag(0);
+        when(dictTypeMapper.selectById(70101L)).thenReturn(custom);
+
+        DictTypeSaveDTO customRename = new DictTypeSaveDTO();
+        customRename.setId(70101L);
+        customRename.setDictCode("biz_zone_v2");
+        customRename.setDictName("业务区域");
+
+        BizException customEx = assertThrows(BizException.class, () -> dictService.saveDictType(customRename));
+        assertTrue(customEx.getMessage().contains("创建后不允许修改"));
         verify(dictTypeMapper, never()).updateById(any(SysDictType.class));
     }
 
     @Test
-    void shouldTranslateAuditActionUsingRedisDictOnExportWithFallback() {
+    void shouldTranslateAuditActionUsingFullDictIncludingDisabledItemsAndFallback() {
         SysDictItem createItem = new SysDictItem();
         createItem.setItemValue("CREATE");
         createItem.setItemLabel("新增");
-        when(redisUtils.getString("tpcm:dict:sys_audit_action")).thenReturn(JsonUtils.toJson(List.of(createItem)));
+        createItem.setStatusFlag(1);
+
+        SysDictItem legacyItem = new SysDictItem();
+        legacyItem.setItemValue("LEGACY_OP");
+        legacyItem.setItemLabel("历史操作");
+        legacyItem.setStatusFlag(0);
+
+        DictRuntimeVO runtime = new DictRuntimeVO("sys_audit_action", true, List.of(createItem, legacyItem));
+        when(redisUtils.getString("tpcm:dict:v2:sys_audit_action")).thenReturn(JsonUtils.toJson(runtime));
 
         SysOperAudit row1 = new SysOperAudit();
         row1.setActionType("CREATE");
@@ -136,19 +164,62 @@ class SysDictAndConfigServiceTest {
         row1.setOperTime(LocalDateTime.of(2026, 12, 16, 20, 0, 0));
 
         SysOperAudit row2 = new SysOperAudit();
-        row2.setActionType("CUSTOM_ACT");
-        row2.setResultStatus(0);
-        row2.setOperTime(LocalDateTime.of(2026, 12, 16, 20, 1, 0));
+        row2.setActionType("LEGACY_OP");
+        row2.setResultStatus(1);
+        row2.setOperTime(LocalDateTime.of(2026, 12, 16, 20, 0, 30));
+
+        SysOperAudit row3 = new SysOperAudit();
+        row3.setActionType("CUSTOM_ACT");
+        row3.setResultStatus(0);
+        row3.setOperTime(LocalDateTime.of(2026, 12, 16, 20, 1, 0));
 
         Page<SysOperAudit> page = new Page<>(1, 5000);
-        page.setRecords(List.of(row1, row2));
+        page.setRecords(List.of(row1, row2, row3));
         when(operAuditMapper.selectPage(any(), any())).thenReturn(page);
 
         List<OperAuditExportVO> exported = auditService.listOperAuditsForExport(new OperAuditQueryDTO());
-        assertEquals(2, exported.size());
+        assertEquals(3, exported.size());
         assertEquals("新增", exported.get(0).getActionType());
-        assertEquals("CUSTOM_ACT", exported.get(1).getActionType());
+        assertEquals("历史操作", exported.get(1).getActionType());
+        assertEquals("CUSTOM_ACT", exported.get(2).getActionType());
         assertEquals(Map.of("CREATE", "新增"), dictService.mapEnabledItemLabels("sys_audit_action"));
+        assertEquals(Map.of("CREATE", "新增", "LEGACY_OP", "历史操作"), dictService.mapAllItemLabels("sys_audit_action"));
+    }
+
+    @Test
+    void shouldSeparateSelectEnabledItemsAndHistoryTranslationWhenTypeDisabled() {
+        SysDictType disabledType = new SysDictType();
+        disabledType.setId(70200L);
+        disabledType.setDictCode("biz_env");
+        disabledType.setDictName("环境分类");
+        disabledType.setStatusFlag(0);
+        disabledType.setBuiltinFlag(0);
+
+        SysDictItem prodItem = new SysDictItem();
+        prodItem.setDictCode("biz_env");
+        prodItem.setItemLabel("生产环境");
+        prodItem.setItemValue("PROD");
+        prodItem.setStatusFlag(1);
+
+        SysDictItem oldItem = new SysDictItem();
+        oldItem.setDictCode("biz_env");
+        oldItem.setItemLabel("旧测试网");
+        oldItem.setItemValue("OLD_TEST");
+        oldItem.setStatusFlag(0);
+
+        when(redisUtils.getString("tpcm:dict:v2:biz_env")).thenReturn(null);
+        when(dictTypeMapper.selectOne(any())).thenReturn(disabledType);
+        when(dictItemMapper.selectList(any())).thenReturn(List.of(prodItem, oldItem));
+
+        DictRuntimeVO snapshot = dictService.getRuntimeDict("biz_env");
+        assertFalse(snapshot.typeEnabled());
+        assertEquals(2, snapshot.items().size());
+        verify(redisUtils).set(eq("tpcm:dict:v2:biz_env"), anyString(), any());
+
+        // 停用类型后：下拉启用列表返回空，但全量历史翻译仍可用
+        when(redisUtils.getString("tpcm:dict:v2:biz_env")).thenReturn(JsonUtils.toJson(snapshot));
+        assertTrue(dictService.listEnabledItemsByCode("biz_env").isEmpty());
+        assertEquals(Map.of("PROD", "生产环境", "OLD_TEST", "旧测试网"), dictService.mapAllItemLabels("biz_env"));
     }
 
     @Test
@@ -206,7 +277,6 @@ class SysDictAndConfigServiceTest {
         existing.setSortOrder(5);
         existing.setStatusFlag(1);
         when(dictItemMapper.selectById(71100L)).thenReturn(existing);
-        when(dictItemMapper.selectCount(any())).thenReturn(0L);
 
         DictItemSaveDTO updateDto = new DictItemSaveDTO();
         updateDto.setId(71100L);
@@ -242,7 +312,8 @@ class SysDictAndConfigServiceTest {
         renameCodeDto.setDictCode("biz_action_renamed");
         renameCodeDto.setDictName("业务动作目录");
         renameCodeDto.setStatusFlag(1);
-        assertThrows(BizException.class, () -> dictService.saveDictType(renameCodeDto));
+        BizException renameEx = assertThrows(BizException.class, () -> dictService.saveDictType(renameCodeDto));
+        assertTrue(renameEx.getMessage().contains("创建后不允许修改"));
 
         DictTypeSaveDTO disableTypeDto = new DictTypeSaveDTO();
         disableTypeDto.setId(70005L);
@@ -261,7 +332,7 @@ class SysDictAndConfigServiceTest {
         assertDoesNotThrow(() -> dictService.saveDictType(editLabelDto));
         assertEquals("业务动作目录（已更新名称）", bizBuiltinType.getDictName());
 
-        // 2. 人工新增字典类型与字典项强制写入 builtinFlag = 0
+        // 2. 人工新增字典类型与自定义字典项强制写入 builtinFlag = 0；内置字典禁止页面新增子项
         when(dictTypeMapper.selectOne(any())).thenReturn(null);
         DictTypeSaveDTO newType = new DictTypeSaveDTO();
         newType.setDictCode("custom_flag_test");
@@ -269,12 +340,44 @@ class SysDictAndConfigServiceTest {
         dictService.saveDictType(newType);
         verify(dictTypeMapper).insert(argThat((SysDictType t) -> Integer.valueOf(0).equals(t.getBuiltinFlag())));
 
-        when(dictTypeMapper.selectCount(any())).thenReturn(1L);
+        // 2.1 内置字典（核心编码 sys_audit_action 或行级 builtinFlag=1）均禁止页面新增子项
+        SysDictType coreType = new SysDictType();
+        coreType.setId(70003L);
+        coreType.setDictCode("sys_audit_action");
+        coreType.setDictName("审计操作类型");
+        coreType.setStatusFlag(1);
+        coreType.setBuiltinFlag(1);
+        when(dictTypeMapper.selectOne(any())).thenReturn(coreType);
+
+        DictItemSaveDTO addUnderCore = new DictItemSaveDTO();
+        addUnderCore.setDictCode("sys_audit_action");
+        addUnderCore.setItemLabel("非法扩展动作");
+        addUnderCore.setItemValue("BAD_EXT");
+        addUnderCore.setTagStyle("info");
+        BizException addCoreEx = assertThrows(BizException.class, () -> dictService.saveDictItem(addUnderCore));
+        assertTrue(addCoreEx.getMessage().contains("不允许在页面新增数据项"));
+
+        when(dictTypeMapper.selectOne(any())).thenReturn(bizBuiltinType);
+        DictItemSaveDTO addUnderBizBuiltin = new DictItemSaveDTO();
+        addUnderBizBuiltin.setDictCode("biz_action_switch");
+        addUnderBizBuiltin.setItemLabel("非法扩展");
+        addUnderBizBuiltin.setItemValue("BAD_BIZ");
+        addUnderBizBuiltin.setTagStyle("info");
+        assertThrows(BizException.class, () -> dictService.saveDictItem(addUnderBizBuiltin));
+
+        // 2.2 自定义字典（即使处于停用状态）允许草稿新增子项，强制写 builtinFlag=0
+        SysDictType customDisabledType = new SysDictType();
+        customDisabledType.setId(70201L);
+        customDisabledType.setDictCode("biz_custom_tag");
+        customDisabledType.setDictName("业务标签");
+        customDisabledType.setStatusFlag(0);
+        customDisabledType.setBuiltinFlag(0);
+        when(dictTypeMapper.selectOne(any())).thenReturn(customDisabledType);
         when(dictItemMapper.selectCount(any())).thenReturn(0L);
         DictItemSaveDTO newItem = new DictItemSaveDTO();
-        newItem.setDictCode("sys_audit_action");
-        newItem.setItemLabel("临时扩展动作");
-        newItem.setItemValue("TEMP_EXT");
+        newItem.setDictCode("biz_custom_tag");
+        newItem.setItemLabel("核心区");
+        newItem.setItemValue("CORE_ZONE");
         newItem.setTagStyle("info");
         dictService.saveDictItem(newItem);
         verify(dictItemMapper).insert(argThat((SysDictItem i) -> Integer.valueOf(0).equals(i.getBuiltinFlag())));
@@ -302,7 +405,7 @@ class SysDictAndConfigServiceTest {
         mutateVal.setItemValue("2");
         mutateVal.setTagStyle("success");
         BizException mutateValEx = assertThrows(BizException.class, () -> dictService.saveDictItem(mutateVal));
-        assertTrue(mutateValEx.getMessage().contains("存储键值不允许修改"));
+        assertTrue(mutateValEx.getMessage().contains("创建后不允许修改"));
 
         DictItemSaveDTO disableCore = new DictItemSaveDTO();
         disableCore.setId(71003L);
@@ -347,28 +450,38 @@ class SysDictAndConfigServiceTest {
         disableBizItem.setStatusFlag(0);
         assertThrows(BizException.class, () -> dictService.saveDictItem(disableBizItem));
 
-        // 5. 挂在核心内置字典下的人工新增项（builtinFlag=0）：允许编辑、停用和删除
-        SysDictItem customUnderCore = new SysDictItem();
-        customUnderCore.setId(79999L);
-        customUnderCore.setDictCode("sys_audit_action");
-        customUnderCore.setItemLabel("临时扩展");
-        customUnderCore.setItemValue("TEMP_EXT");
-        customUnderCore.setTagStyle("info");
-        customUnderCore.setSortOrder(99);
-        customUnderCore.setStatusFlag(1);
-        customUnderCore.setBuiltinFlag(0);
-        when(dictItemMapper.selectById(79999L)).thenReturn(customUnderCore);
+        // 5. 自定义字典项（builtinFlag=0）：锁定存储键值，允许改标签/颜色/停用/删除
+        SysDictItem customItem = new SysDictItem();
+        customItem.setId(79999L);
+        customItem.setDictCode("biz_custom_tag");
+        customItem.setItemLabel("临时扩展");
+        customItem.setItemValue("TEMP_EXT");
+        customItem.setTagStyle("info");
+        customItem.setSortOrder(99);
+        customItem.setStatusFlag(1);
+        customItem.setBuiltinFlag(0);
+        when(dictItemMapper.selectById(79999L)).thenReturn(customItem);
+
+        DictItemSaveDTO mutateCustomVal = new DictItemSaveDTO();
+        mutateCustomVal.setId(79999L);
+        mutateCustomVal.setDictCode("biz_custom_tag");
+        mutateCustomVal.setItemLabel("临时扩展V2");
+        mutateCustomVal.setItemValue("TEMP_EXT_2");
+        mutateCustomVal.setTagStyle("warning");
+        mutateCustomVal.setStatusFlag(0);
+        BizException mutateCustomEx = assertThrows(BizException.class, () -> dictService.saveDictItem(mutateCustomVal));
+        assertTrue(mutateCustomEx.getMessage().contains("创建后不允许修改"));
 
         DictItemSaveDTO editCustom = new DictItemSaveDTO();
         editCustom.setId(79999L);
-        editCustom.setDictCode("sys_audit_action");
+        editCustom.setDictCode("biz_custom_tag");
         editCustom.setItemLabel("临时扩展V2");
-        editCustom.setItemValue("TEMP_EXT_2");
+        editCustom.setItemValue("TEMP_EXT");
         editCustom.setTagStyle("warning");
         editCustom.setStatusFlag(0);
         assertDoesNotThrow(() -> dictService.saveDictItem(editCustom));
-        assertEquals("TEMP_EXT_2", customUnderCore.getItemValue());
-        assertEquals(0, customUnderCore.getStatusFlag());
+        assertEquals("临时扩展V2", customItem.getItemLabel());
+        assertEquals(0, customItem.getStatusFlag());
 
         assertDoesNotThrow(() -> dictService.deleteDictItem(79999L));
         verify(dictItemMapper).deleteById(79999L);

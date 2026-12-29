@@ -125,7 +125,7 @@ onMounted(() => {
     <div v-loading="policyLoading" class="tpcm-card">
       <div class="tpcm-toolbar" style="margin-bottom: 16px">
         <div>
-          <h3 class="tpcm-section-title">安全与系统参数配置</h3>
+          <h3 class="tpcm-section-title">安全配置</h3>
         </div>
         <div class="tpcm-toolbar-right">
           <el-button :icon="Refresh" @click="loadSecurityPolicy">重新读取</el-button>

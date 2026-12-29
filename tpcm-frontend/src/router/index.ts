@@ -44,7 +44,7 @@ const routes: RouteRecordRaw[] = [
         path: 'profile',
         name: 'Profile',
         component: () => import('@/views/profile/ProfileView.vue'),
-        meta: { title: '个人中心与改密' }
+        meta: { title: '个人中心' }
       }
     ]
   },

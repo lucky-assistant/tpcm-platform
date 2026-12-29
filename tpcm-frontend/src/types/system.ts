@@ -168,6 +168,13 @@ export interface DictItemSaveDTO {
   remarkText?: string
 }
 
+/** 运行时字典快照（含父类型启停状态与全量字典项，兼顾选值与历史回显） */
+export interface DictRuntimeVO {
+  dictCode: string
+  typeEnabled: boolean
+  items: DictItemVO[]
+}
+
 /* ==================== 4. 安全与系统参数配置 ==================== */
 
 /** 语义化口令与会话安全策略表单配置 */

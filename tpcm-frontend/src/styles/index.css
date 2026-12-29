@@ -162,6 +162,21 @@ body,
   color: var(--tpcm-text-secondary);
 }
 
+/* 表单中紧凑单行单选组（如“启用 / 停用”），防止在两列弹窗中被默认 32px 间距挤换行 */
+.tpcm-radio-inline {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.tpcm-radio-inline .el-radio {
+  margin-right: 16px;
+}
+
+.tpcm-radio-inline .el-radio:last-child {
+  margin-right: 0;
+}
+
 /* 等宽代码/密钥/TraceId文本 */
 .tpcm-mono {
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;

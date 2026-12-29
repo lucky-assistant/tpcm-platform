@@ -1,5 +1,11 @@
 import http from '@/utils/request'
-import type { DictItemSaveDTO, DictItemVO, DictTypeSaveDTO, DictTypeVO } from '@/types/api'
+import type {
+  DictItemSaveDTO,
+  DictItemVO,
+  DictRuntimeVO,
+  DictTypeSaveDTO,
+  DictTypeVO
+} from '@/types/api'
 
 /**
  * 数据字典类型与字典项接口模块
@@ -34,6 +40,11 @@ export function getDictItemsManageApi(dictCode: string): Promise<DictItemVO[]> {
 /** 业务页面根据字典编码读取已启用字典项列表（带后端缓存加速） */
 export function getDictDataByCodeApi(dictCode: string): Promise<DictItemVO[]> {
   return http.get<DictItemVO[]>(`/system/dicts/data/${encodeURIComponent(dictCode)}`)
+}
+
+/** 业务页面根据字典编码读取运行时快照（含类型启用状态与全量字典项，支撑选值与历史回显分离） */
+export function getDictRuntimeByCodeApi(dictCode: string): Promise<DictRuntimeVO> {
+  return http.get<DictRuntimeVO>(`/system/dicts/runtime/${encodeURIComponent(dictCode)}`)
 }
 
 /** 新增字典数据项 */

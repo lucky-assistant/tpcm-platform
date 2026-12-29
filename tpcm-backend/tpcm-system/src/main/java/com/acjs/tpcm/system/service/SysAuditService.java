@@ -124,7 +124,7 @@ public class SysAuditService {
         Page<SysOperAudit> exportPage = new Page<>(1, 5000, false);
         exportPage.setMaxLimit(5000L);
         Page<SysOperAudit> page = operAuditMapper.selectPage(exportPage, wrapper);
-        Map<String, String> actionLabels = dictService.mapEnabledItemLabels(DICT_AUDIT_ACTION);
+        Map<String, String> actionLabels = dictService.mapAllItemLabels(DICT_AUDIT_ACTION);
 
         return page.getRecords().stream().map(item -> {
             OperAuditExportVO vo = new OperAuditExportVO();

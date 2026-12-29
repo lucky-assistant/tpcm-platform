@@ -29,14 +29,34 @@ const emit = defineEmits<{
   (e: 'change', val: string | number | undefined): void
 }>()
 
-const { items, loading } = useDict(() => props.code)
+const { items, allItems, loading } = useDict(() => props.code)
 
-const normalizedOptions = computed(() =>
-  items.value.map((item) => ({
-    label: item.itemLabel,
-    value: props.valueType === 'number' ? Number(item.itemValue) : item.itemValue
-  }))
-)
+const normalizedOptions = computed(() => {
+  const options: Array<{ label: string; value: string | number; disabled: boolean }> =
+    items.value.map((item) => ({
+      label: item.itemLabel,
+      value: props.valueType === 'number' ? Number(item.itemValue) : item.itemValue,
+      disabled: false
+    }))
+
+  const hasModelValue =
+    props.modelValue !== undefined && props.modelValue !== null && props.modelValue !== ''
+  if (hasModelValue) {
+    const modelStr = String(props.modelValue)
+    const existsInEnabled = items.value.some((item) => item.itemValue === modelStr)
+    if (!existsInEnabled) {
+      const legacy = allItems.value.find((item) => item.itemValue === modelStr)
+      if (legacy) {
+        options.push({
+          label: `${legacy.itemLabel}（已停用）`,
+          value: props.valueType === 'number' ? Number(legacy.itemValue) : legacy.itemValue,
+          disabled: true
+        })
+      }
+    }
+  }
+  return options
+})
 
 function handleChange(val: string | number | undefined): void {
   const normalized = val === '' || val === null ? undefined : val
@@ -59,6 +79,7 @@ function handleChange(val: string | number | undefined): void {
       :key="String(opt.value)"
       :label="opt.label"
       :value="opt.value"
+      :disabled="opt.disabled"
     />
   </el-select>
 </template>

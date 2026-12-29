@@ -671,7 +671,7 @@ onMounted(() => {
             <el-radio :value="false">手动自定义密码</el-radio>
           </el-radio-group>
           <div class="tpcm-form-tip">
-            默认初始密码可在【安全策略与系统参数】中维护；两种方式新建账号首次登录均强制要求改密。
+            默认初始密码可在【安全配置】中维护；两种方式新建账号首次登录均强制要求改密。
           </div>
         </el-form-item>
 
@@ -735,7 +735,11 @@ onMounted(() => {
           </el-col>
           <el-col :span="12">
             <el-form-item label="账号状态">
-              <el-radio-group v-model="userForm.statusFlag" :disabled="isEditingProtectedUser">
+              <el-radio-group
+                v-model="userForm.statusFlag"
+                class="tpcm-radio-inline"
+                :disabled="isEditingProtectedUser"
+              >
                 <el-radio :value="1">启用</el-radio>
                 <el-radio :value="0">停用</el-radio>
               </el-radio-group>

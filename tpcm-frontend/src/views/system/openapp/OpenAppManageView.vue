@@ -217,7 +217,7 @@ onMounted(() => {
     <div class="tpcm-card">
       <div class="tpcm-toolbar">
         <div>
-          <h3 class="tpcm-section-title">第三方应用凭证管理</h3>
+          <h3 class="tpcm-section-title">应用凭证管理</h3>
         </div>
         <div class="tpcm-toolbar-right">
           <el-button :icon="Refresh" @click="loadList">刷新</el-button>

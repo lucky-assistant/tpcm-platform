@@ -27,14 +27,14 @@ const props = withDefaults(
   }
 )
 
-const { items, getLabel, getTagType } = useDict(() => props.code)
+const { allItems, getLabel, getTagType } = useDict(() => props.code)
 
 const matchedItem = computed(() => {
   if (props.value === undefined || props.value === null || props.value === '') {
     return undefined
   }
   const strVal = String(props.value)
-  return items.value.find((item) => item.itemValue === strVal)
+  return allItems.value.find((item) => item.itemValue === strVal)
 })
 
 const displayLabel = computed(() => {

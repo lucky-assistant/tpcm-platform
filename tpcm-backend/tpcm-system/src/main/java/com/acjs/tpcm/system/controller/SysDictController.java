@@ -8,6 +8,7 @@ import com.acjs.tpcm.system.domain.dto.DictItemSaveDTO;
 import com.acjs.tpcm.system.domain.dto.DictTypeSaveDTO;
 import com.acjs.tpcm.system.domain.entity.SysDictItem;
 import com.acjs.tpcm.system.domain.entity.SysDictType;
+import com.acjs.tpcm.system.domain.vo.DictRuntimeVO;
 import com.acjs.tpcm.system.service.SysDictService;
 import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -112,6 +113,11 @@ public class SysDictController {
     @GetMapping("/data/{dictCode}")
     public ApiResult<List<SysDictItem>> listEnabledDictData(@PathVariable("dictCode") String dictCode) {
         return ApiResult.ok(dictService.listEnabledItemsByCode(dictCode));
+    }
+
+    @GetMapping("/runtime/{dictCode}")
+    public ApiResult<DictRuntimeVO> getRuntimeDict(@PathVariable("dictCode") String dictCode) {
+        return ApiResult.ok(dictService.getRuntimeDict(dictCode));
     }
 
     @PreAuthorize("@perm.has('sys:dict:update')")

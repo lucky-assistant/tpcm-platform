@@ -201,7 +201,7 @@ onMounted(() => {
       </div>
     </div>
 
-    <el-dialog v-model="dialogVisible" title="编辑菜单与权限" width="520px" destroy-on-close :close-on-click-modal="false">
+    <el-dialog v-model="dialogVisible" title="编辑菜单" width="520px" destroy-on-close :close-on-click-modal="false">
       <el-descriptions
         v-if="currentMenu"
         :column="1"
@@ -244,7 +244,7 @@ onMounted(() => {
           </el-col>
           <el-col :span="12">
             <el-form-item label="显示排序">
-              <el-input-number v-model="menuForm.sortOrder" :min="0" :max="999" />
+              <el-input-number v-model="menuForm.sortOrder" :min="0" :max="999" style="width: 100%" />
             </el-form-item>
           </el-col>
         </el-row>

@@ -628,7 +628,7 @@ onMounted(() => {
     <el-dialog
       v-model="dialogVisible"
       :title="isEdit ? '编辑角色信息' : '新建系统角色'"
-      width="460px"
+      width="520px"
       destroy-on-close
       :close-on-click-modal="false"
     >
@@ -685,12 +685,12 @@ onMounted(() => {
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="显示排序">
-              <el-input-number v-model="roleForm.sortOrder" :min="1" :max="999" />
+              <el-input-number v-model="roleForm.sortOrder" :min="1" :max="999" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item label="角色状态">
-              <el-radio-group v-model="roleForm.statusFlag">
+              <el-radio-group v-model="roleForm.statusFlag" class="tpcm-radio-inline">
                 <el-radio :value="1">启用</el-radio>
                 <el-radio :value="0">停用</el-radio>
               </el-radio-group>
