@@ -6,6 +6,7 @@ import {
   formatRelativeTime,
   formatThousands,
   formatTime,
+  formatUserAgentSummary,
   maskEmail,
   maskIdCard,
   maskMiddle,
@@ -51,5 +52,35 @@ describe('utils/format', () => {
     expect(maskIdCard('11010519900307123X')).toBe('1101**********123X')
     expect(maskEmail('admin@tpcm.local')).toBe('a****@tpcm.local')
     expect(maskMiddle('abcdef', 2, 2)).toBe('ab**ef')
+  })
+
+  it('parses User-Agent strings into readable client summaries', () => {
+    expect(formatUserAgentSummary(null)).toBe('-')
+    expect(formatUserAgentSummary('   ')).toBe('-')
+    expect(
+      formatUserAgentSummary(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+      )
+    ).toBe('Chrome 131 / Windows')
+    expect(
+      formatUserAgentSummary(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0'
+      )
+    ).toBe('Edge 131 / macOS')
+    expect(
+      formatUserAgentSummary(
+        'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0'
+      )
+    ).toBe('Firefox 128 / Linux')
+    expect(
+      formatUserAgentSummary(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
+      )
+    ).toBe('Safari 17 / iOS')
+    expect(formatUserAgentSummary('curl/8.5.0')).toBe('curl/8.5.0')
+    expect(formatUserAgentSummary('python-requests/2.32.3')).toBe('python-requests/2.32.3')
+    expect(
+      formatUserAgentSummary('CustomScannerAgentThatIsVeryLongAndUnrecognizedByCommonBrowserRules/1.0')
+    ).toBe('CustomScannerAgentThatIsVeryLongAndU...')
   })
 })

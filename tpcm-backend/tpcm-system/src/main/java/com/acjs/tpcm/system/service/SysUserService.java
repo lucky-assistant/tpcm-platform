@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.acjs.tpcm.common.crypto.DigestUtils;
 import com.acjs.tpcm.common.exception.BizException;
+import com.acjs.tpcm.framework.audit.AuditContext;
 import com.acjs.tpcm.common.model.PageResult;
 import com.acjs.tpcm.common.utils.DateTimeUtils;
 import com.acjs.tpcm.common.utils.RegexUtils;
@@ -241,6 +242,7 @@ public class SysUserService {
         }
         assertCanManageTargetUser(user, loadUserRoleIds(user.getId()), findSuperAdminRoleId(), operator);
 
+        AuditContext.setSummary("删除用户「" + user.getUserName() + "」（账号=" + user.getUserAccount() + ", ID=" + userId + "）");
         userMapper.deleteById(userId);
         userRoleMapper.delete(new LambdaQueryWrapper<SysUserRole>().eq(SysUserRole::getUserId, userId));
         kickUserSessionsAfterCommit(userId, "您的账号已被管理员移除");

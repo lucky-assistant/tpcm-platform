@@ -3,15 +3,14 @@ package com.acjs.tpcm.system.controller;
 import com.acjs.tpcm.common.model.ApiResult;
 import com.acjs.tpcm.common.model.PageResult;
 import com.acjs.tpcm.framework.audit.AuditLog;
-import com.acjs.tpcm.framework.excel.ExcelUtils;
 import com.acjs.tpcm.framework.web.annotation.RateLimit;
 import com.acjs.tpcm.system.domain.dto.LoginAuditQueryDTO;
 import com.acjs.tpcm.system.domain.dto.OperAuditQueryDTO;
 import com.acjs.tpcm.system.domain.entity.SysLoginAudit;
 import com.acjs.tpcm.system.domain.entity.SysOperAudit;
-import com.acjs.tpcm.system.domain.vo.OperAuditExportVO;
 import com.acjs.tpcm.system.service.SysAuditService;
 import jakarta.servlet.http.HttpServletResponse;
+import java.util.Map;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -41,12 +40,17 @@ public class SysAuditController {
     }
 
     @PreAuthorize("@perm.has('sys:audit:export')")
+    @GetMapping("/oper/export/check")
+    public ApiResult<Map<String, Object>> checkOperExport(OperAuditQueryDTO query) {
+        return ApiResult.ok(auditService.checkOperExport(query));
+    }
+
+    @PreAuthorize("@perm.has('sys:audit:export')")
     @RateLimit(limitType = RateLimit.LimitType.USER, maxRequests = 10, windowSeconds = 60)
     @AuditLog(module = "审计日志", action = "EXPORT")
     @GetMapping("/oper/export")
     public void exportOperAudits(OperAuditQueryDTO query, HttpServletResponse response) {
-        ExcelUtils.export(response, "系统操作审计日志", "操作审计",
-                OperAuditExportVO.class, auditService.listOperAuditsForExport(query));
+        auditService.exportOperAudits(query, response);
     }
 
     @PreAuthorize("@perm.has('sys:audit:view')")

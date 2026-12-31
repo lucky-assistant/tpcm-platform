@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -38,8 +39,10 @@ public class SysRoleController {
 
     @PreAuthorize("@perm.has('sys:role:view')")
     @GetMapping("/list")
-    public ApiResult<List<SysRole>> listAllRoles() {
-        return ApiResult.ok(rolePermService.listAllRoles());
+    public ApiResult<List<SysRole>> listAllRoles(
+            @RequestParam(value = "keyword", required = false) String keyword,
+            @RequestParam(value = "statusFlag", required = false) Integer statusFlag) {
+        return ApiResult.ok(rolePermService.listAllRoles(keyword, statusFlag));
     }
 
     @PreAuthorize("@perm.hasAny('sys:user:view', 'sys:user:create', 'sys:user:update', 'sys:role:view')")

@@ -11,9 +11,12 @@ export function getOpenApiScopesApi(): Promise<OpenApiScopeVO[]> {
   return http.get<OpenApiScopeVO[]>('/system/open-apps/scopes')
 }
 
-/** 查询全部第三方接入凭证列表（密钥已自动脱敏） */
-export function getOpenAppListApi(): Promise<OpenAppVO[]> {
-  return http.get<OpenAppVO[]>('/system/open-apps/list')
+/** 查询第三方接入凭证列表（密钥已自动脱敏，支持关键字与状态筛选） */
+export function getOpenAppListApi(params?: {
+  keyword?: string
+  statusFlag?: number
+}): Promise<OpenAppVO[]> {
+  return http.get<OpenAppVO[]>('/system/open-apps/list', params)
 }
 
 /**

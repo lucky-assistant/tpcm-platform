@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -42,8 +43,10 @@ public class SysOpenAppController {
 
     @PreAuthorize("@perm.has('sys:openapp:view')")
     @GetMapping("/list")
-    public ApiResult<List<OpenAppVO>> listOpenApps() {
-        return ApiResult.ok(openAppService.listAllOpenApps());
+    public ApiResult<List<OpenAppVO>> listOpenApps(
+            @RequestParam(value = "keyword", required = false) String keyword,
+            @RequestParam(value = "statusFlag", required = false) Integer statusFlag) {
+        return ApiResult.ok(openAppService.listAllOpenApps(keyword, statusFlag));
     }
 
     @PreAuthorize("@perm.has('sys:openapp:create')")

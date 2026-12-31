@@ -6,9 +6,12 @@ import type { PermTreeVO, RoleGrantPermDTO, RoleInfoVO, RoleSaveDTO } from '@/ty
  * 对应后端路径前缀：/tpcm/system/roles
  */
 
-/** 查询全部角色列表（角色管理页使用） */
-export function getRoleListApi(): Promise<RoleInfoVO[]> {
-  return http.get<RoleInfoVO[]>('/system/roles/list')
+/** 查询角色列表（角色管理页使用，支持关键字与状态筛选） */
+export function getRoleListApi(params?: {
+  keyword?: string
+  statusFlag?: number
+}): Promise<RoleInfoVO[]> {
+  return http.get<RoleInfoVO[]>('/system/roles/list', params)
 }
 
 /** 查询全部启用状态角色（用户管理下拉选择角色使用） */

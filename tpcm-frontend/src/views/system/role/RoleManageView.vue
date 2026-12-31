@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type ElTree, type FormInstance, type FormRules } from 'element-plus'
-import { Check, Plus, Refresh } from '@element-plus/icons-vue'
+import { Check, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import {
   createRoleApi,
   deleteRoleApi,
@@ -28,6 +28,10 @@ import type { DeptTreeVO, PermTreeVO, RoleInfoVO } from '@/types/api'
 const roleLoading = ref(false)
 const roleList = ref<RoleInfoVO[]>([])
 const currentRole = ref<RoleInfoVO | null>(null)
+const roleQuery = reactive({
+  keyword: '',
+  statusFlag: undefined as number | undefined
+})
 
 const treeLoading = ref(false)
 const permLoadFailed = ref(false)
@@ -85,7 +89,13 @@ const treeRelations = computed(() => {
 async function loadRolesAndTree(): Promise<void> {
   roleLoading.value = true
   try {
-    const [roles, tree] = await Promise.all([getRoleListApi(), getPermTreeApi()])
+    const [roles, tree] = await Promise.all([
+      getRoleListApi({
+        keyword: roleQuery.keyword.trim() || undefined,
+        statusFlag: roleQuery.statusFlag
+      }),
+      getPermTreeApi()
+    ])
     roleList.value = roles || []
     permTreeData.value = tree || []
     isExpandAll.value = true
@@ -407,6 +417,12 @@ function handleDeleteRole(row: RoleInfoVO): void {
     .catch(() => {})
 }
 
+function resetRoleQuery(): void {
+  roleQuery.keyword = ''
+  roleQuery.statusFlag = undefined
+  void loadRolesAndTree()
+}
+
 function permTypeMeta(type?: number): { label: string; tag: 'primary' | 'success' | 'info' } {
   if (type === 1) return { label: '目录', tag: 'primary' }
   if (type === 2) return { label: '页面', tag: 'success' }
@@ -424,7 +440,7 @@ onMounted(() => {
       <!-- 左栏：角色列表 -->
       <el-col :xs="24" :lg="11" class="tpcm-split-col">
         <div class="tpcm-card tpcm-card-fill">
-          <div class="tpcm-toolbar" style="margin-bottom: 12px">
+          <div class="tpcm-toolbar" style="margin-bottom: 10px">
             <div>
               <h3 class="tpcm-section-title">角色列表</h3>
             </div>
@@ -439,6 +455,30 @@ onMounted(() => {
                 新建角色
               </el-button>
             </div>
+          </div>
+
+          <div style="display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap">
+            <el-input
+              v-model="roleQuery.keyword"
+              placeholder="角色名称 / 编码"
+              clearable
+              size="small"
+              style="flex: 1; min-width: 120px"
+              @keyup.enter="loadRolesAndTree"
+            />
+            <el-select
+              v-model="roleQuery.statusFlag"
+              placeholder="状态"
+              clearable
+              size="small"
+              style="width: 90px"
+              @change="loadRolesAndTree"
+            >
+              <el-option label="启用" :value="1" />
+              <el-option label="停用" :value="0" />
+            </el-select>
+            <el-button type="primary" size="small" :icon="Search" @click="loadRolesAndTree">查询</el-button>
+            <el-button size="small" @click="resetRoleQuery">重置</el-button>
           </div>
 
           <div class="tpcm-table-wrap">

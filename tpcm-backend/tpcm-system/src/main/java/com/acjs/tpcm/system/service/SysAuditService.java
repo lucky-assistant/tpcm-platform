@@ -2,10 +2,12 @@ package com.acjs.tpcm.system.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.acjs.tpcm.common.exception.BizException;
 import com.acjs.tpcm.common.model.ApiResult;
 import com.acjs.tpcm.common.model.PageResult;
 import com.acjs.tpcm.common.utils.DateTimeUtils;
 import com.acjs.tpcm.framework.audit.OperAuditEvent;
+import com.acjs.tpcm.framework.excel.ExcelUtils;
 import com.acjs.tpcm.framework.security.manager.TokenSessionManager.SessionExpiredAuditEvent;
 import com.acjs.tpcm.system.domain.dto.LoginAuditQueryDTO;
 import com.acjs.tpcm.system.domain.dto.OperAuditQueryDTO;
@@ -14,6 +16,7 @@ import com.acjs.tpcm.system.domain.entity.SysOperAudit;
 import com.acjs.tpcm.system.domain.vo.OperAuditExportVO;
 import com.acjs.tpcm.system.mapper.SysLoginAuditMapper;
 import com.acjs.tpcm.system.mapper.SysOperAuditMapper;
+import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -38,6 +41,8 @@ public class SysAuditService {
 
     private static final Logger secLog = LoggerFactory.getLogger("SECURITY_LOGGER");
     private static final String DICT_AUDIT_ACTION = "sys_audit_action";
+    public static final int MAX_EXPORT_ROWS = 20_000;
+    private static final int EXPORT_BATCH_SIZE = 2000;
 
     private final SysOperAuditMapper operAuditMapper;
     private final SysLoginAuditMapper loginAuditMapper;
@@ -117,12 +122,75 @@ public class SysAuditService {
     }
 
     /**
-     * 查询待导出的操作审计列表（单次上限 5000 条，动作类型经字典单次查 Redis 翻译为中文，未命中保留原码）。
+     * 预检当前筛选条件下的操作审计导出条数（硬上限 20,000 条）。
+     */
+    public Map<String, Object> checkOperExport(OperAuditQueryDTO query) {
+        long count = countOperAudits(query);
+        return Map.of(
+                "totalCount", count,
+                "maxExportRows", MAX_EXPORT_ROWS,
+                "allowed", count <= MAX_EXPORT_ROWS
+        );
+    }
+
+    /**
+     * 按主键游标分批流式导出操作审计 Excel（上限 20,000 条，超限硬拦截）。
+     */
+    public void exportOperAudits(OperAuditQueryDTO query, HttpServletResponse response) {
+        long total = countOperAudits(query);
+        if (total > MAX_EXPORT_ROWS) {
+            throw new BizException("当前筛选条件共命中 " + total + " 条记录，超出单次导出上限（" + MAX_EXPORT_ROWS + " 条），请缩小筛选范围后重试");
+        }
+        Map<String, String> actionLabels = dictService.mapAllItemLabels(DICT_AUDIT_ACTION);
+        final Long[] cursorId = {null};
+        final long[] exported = {0L};
+        ExcelUtils.exportByBatch(response, "系统操作审计日志", "操作审计", OperAuditExportVO.class, () -> {
+            if (exported[0] >= MAX_EXPORT_ROWS) {
+                return List.of();
+            }
+            LambdaQueryWrapper<SysOperAudit> wrapper = buildOperFilterWrapper(query);
+            if (cursorId[0] != null) {
+                wrapper.lt(SysOperAudit::getId, cursorId[0]);
+            }
+            wrapper.orderByDesc(SysOperAudit::getId);
+            int fetch = (int) Math.min(EXPORT_BATCH_SIZE, MAX_EXPORT_ROWS - exported[0]);
+            Page<SysOperAudit> batchPage = new Page<>(1, fetch, false);
+            batchPage.setMaxLimit((long) fetch);
+            List<SysOperAudit> records = operAuditMapper.selectPage(batchPage, wrapper).getRecords();
+            if (records == null || records.isEmpty()) {
+                return List.of();
+            }
+            cursorId[0] = records.get(records.size() - 1).getId();
+            exported[0] += records.size();
+            return records.stream().map(item -> {
+                OperAuditExportVO vo = new OperAuditExportVO();
+                vo.setTraceId(item.getTraceId());
+                vo.setModuleTitle(item.getModuleTitle());
+                String rawAction = item.getActionType();
+                vo.setActionType(rawAction == null ? "" : actionLabels.getOrDefault(rawAction, rawAction));
+                vo.setHttpMethod(item.getHttpMethod());
+                vo.setRequestUri(item.getRequestUri());
+                vo.setOperUserName(item.getOperUserName());
+                vo.setClientIp(item.getClientIp());
+                vo.setResultLabel(item.getResultStatus() != null && item.getResultStatus() == 1 ? "成功" : "失败");
+                vo.setCostMillis(item.getCostMillis());
+                vo.setOperTimeStr(DateTimeUtils.format(item.getOperTime()));
+                return vo;
+            }).toList();
+        });
+    }
+
+    /**
+     * 兼容历史调用：返回待导出列表（单次上限 20,000 条）。
      */
     public List<OperAuditExportVO> listOperAuditsForExport(OperAuditQueryDTO query) {
+        long total = countOperAudits(query);
+        if (total > MAX_EXPORT_ROWS) {
+            throw new BizException("当前筛选条件共命中 " + total + " 条记录，超出单次导出上限（" + MAX_EXPORT_ROWS + " 条）");
+        }
         LambdaQueryWrapper<SysOperAudit> wrapper = buildOperWrapper(query);
-        Page<SysOperAudit> exportPage = new Page<>(1, 5000, false);
-        exportPage.setMaxLimit(5000L);
+        Page<SysOperAudit> exportPage = new Page<>(1, MAX_EXPORT_ROWS, false);
+        exportPage.setMaxLimit((long) MAX_EXPORT_ROWS);
         Page<SysOperAudit> page = operAuditMapper.selectPage(exportPage, wrapper);
         Map<String, String> actionLabels = dictService.mapAllItemLabels(DICT_AUDIT_ACTION);
 
@@ -141,6 +209,11 @@ public class SysAuditService {
             vo.setOperTimeStr(DateTimeUtils.format(item.getOperTime()));
             return vo;
         }).toList();
+    }
+
+    private long countOperAudits(OperAuditQueryDTO query) {
+        Long cnt = operAuditMapper.selectCount(buildOperFilterWrapper(query));
+        return cnt == null ? 0L : cnt;
     }
 
     /**
@@ -193,8 +266,11 @@ public class SysAuditService {
         return (s != null && s.length() > maxLen) ? s.substring(0, maxLen) : s;
     }
 
-    private LambdaQueryWrapper<SysOperAudit> buildOperWrapper(OperAuditQueryDTO query) {
+    private LambdaQueryWrapper<SysOperAudit> buildOperFilterWrapper(OperAuditQueryDTO query) {
         LambdaQueryWrapper<SysOperAudit> wrapper = new LambdaQueryWrapper<>();
+        if (query == null) {
+            return wrapper;
+        }
         if (query.getModuleTitle() != null && !query.getModuleTitle().isBlank()) {
             wrapper.like(SysOperAudit::getModuleTitle, query.getModuleTitle().trim());
         }
@@ -210,6 +286,11 @@ public class SysAuditService {
         if (query.getEndTime() != null) {
             wrapper.le(SysOperAudit::getOperTime, query.getEndTime());
         }
+        return wrapper;
+    }
+
+    private LambdaQueryWrapper<SysOperAudit> buildOperWrapper(OperAuditQueryDTO query) {
+        LambdaQueryWrapper<SysOperAudit> wrapper = buildOperFilterWrapper(query);
         wrapper.orderByDesc(SysOperAudit::getOperTime).orderByDesc(SysOperAudit::getId);
         return wrapper;
     }

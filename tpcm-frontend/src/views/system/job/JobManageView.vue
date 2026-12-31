@@ -391,82 +391,102 @@ onMounted(() => {
     </div>
 
     <!-- 受控编辑弹窗 -->
-    <el-dialog v-model="editVisible" title="调整定时任务配置" width="580px" destroy-on-close :close-on-click-modal="false">
-      <el-form
-        v-if="currentJob"
-        ref="formRef"
-        :model="editForm"
-        :rules="editRules"
-        :validate-on-rule-change="false"
-        label-width="115px"
-      >
-        <el-form-item label="任务编码">
-          <el-input :model-value="currentJob.jobCode" disabled />
-        </el-form-item>
-        <el-form-item label="处理器 Bean">
-          <el-input :model-value="currentJob.handlerName" disabled />
-        </el-form-item>
-        <el-form-item label="任务展示名称" prop="jobName">
-          <el-input v-model="editForm.jobName" maxlength="100" />
-        </el-form-item>
+    <el-dialog
+      v-model="editVisible"
+      title="调整定时任务配置"
+      width="640px"
+      top="6vh"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
+      <div class="job-edit-body">
+        <el-form
+          v-if="currentJob"
+          ref="formRef"
+          :model="editForm"
+          :rules="editRules"
+          :validate-on-rule-change="false"
+          label-width="110px"
+        >
+          <el-row :gutter="12">
+            <el-col :span="12">
+              <el-form-item label="任务编码">
+                <el-input :model-value="currentJob.jobCode" disabled />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="处理器 Bean">
+                <el-input :model-value="currentJob.handlerName" disabled />
+              </el-form-item>
+            </el-col>
+          </el-row>
 
-        <el-form-item v-if="currentJob.triggerType === 'CRON'" label="Cron 表达式" prop="cronExpression">
-          <div style="display: flex; gap: 8px; width: 100%">
-            <el-input v-model="editForm.cronExpression" maxlength="100" placeholder="如：0 30 2 * * ?" />
-            <el-button :loading="cronPreviewLoading" @click="handlePreviewCron">预览 5 次</el-button>
-          </div>
-          <div v-if="cronPreviewError" style="color: var(--el-color-danger); font-size: 12px; margin-top: 6px">
-            {{ cronPreviewError }}
-          </div>
-          <div
-            v-else-if="cronPreviewTimes.length"
-            style="margin-top: 8px; width: 100%; background: var(--el-fill-color-light); padding: 8px 10px; border-radius: 6px; font-size: 12px"
-          >
-            <div style="font-weight: 600; margin-bottom: 4px">未来 5 次预计触发时间：</div>
-            <div v-for="(ts, idx) in cronPreviewTimes" :key="ts" class="tpcm-mono">
-              {{ idx + 1 }}. {{ ts }}
+          <el-form-item label="任务展示名称" prop="jobName">
+            <el-input v-model="editForm.jobName" maxlength="100" />
+          </el-form-item>
+
+          <el-form-item v-if="currentJob.triggerType === 'CRON'" label="Cron 表达式" prop="cronExpression">
+            <div style="display: flex; gap: 8px; width: 100%">
+              <el-input v-model="editForm.cronExpression" maxlength="100" placeholder="如：0 30 2 * * ?" />
+              <el-button :loading="cronPreviewLoading" @click="handlePreviewCron">预览 5 次</el-button>
             </div>
-          </div>
-        </el-form-item>
+            <div v-if="cronPreviewError" style="color: var(--el-color-danger); font-size: 12px; margin-top: 6px">
+              {{ cronPreviewError }}
+            </div>
+            <div v-else-if="cronPreviewTimes.length" class="cron-preview-box">
+              <div class="cron-preview-title">未来 5 次预计触发时间：</div>
+              <div class="cron-preview-grid">
+                <div v-for="(ts, idx) in cronPreviewTimes" :key="ts" class="tpcm-mono">
+                  {{ idx + 1 }}. {{ ts }}
+                </div>
+              </div>
+            </div>
+          </el-form-item>
 
-        <el-form-item v-else label="固定间隔 (ms)" prop="intervalMillis">
-          <el-input-number v-model="editForm.intervalMillis" :min="1000" :step="1000" />
-        </el-form-item>
+          <el-form-item v-else label="固定间隔 (ms)" prop="intervalMillis">
+            <el-input-number v-model="editForm.intervalMillis" :min="1000" :step="1000" />
+          </el-form-item>
 
-        <el-form-item label="动态入参 JSON" prop="jobParams">
-          <el-input
-            v-model="editForm.jobParams"
-            type="textarea"
-            :rows="3"
-            maxlength="1000"
-            show-word-limit
-            placeholder='可选，如：{"retainDays": 90}'
-          />
-        </el-form-item>
+          <el-form-item label="动态入参 JSON" prop="jobParams">
+            <el-input
+              v-model="editForm.jobParams"
+              type="textarea"
+              :rows="2"
+              maxlength="1000"
+              show-word-limit
+              placeholder='可选，如：{"retainDays": 90}'
+            />
+          </el-form-item>
 
-        <el-form-item label="允许并发重入">
-          <el-radio-group v-model="editForm.concurrentFlag">
-            <el-radio :value="0">禁止并发（推荐）</el-radio>
-            <el-radio :value="1">允许并发</el-radio>
-          </el-radio-group>
-        </el-form-item>
+          <el-row :gutter="12">
+            <el-col :span="14">
+              <el-form-item label="允许并发重入">
+                <el-radio-group v-model="editForm.concurrentFlag" class="tpcm-radio-inline">
+                  <el-radio :value="0">禁止并发（推荐）</el-radio>
+                  <el-radio :value="1">允许并发</el-radio>
+                </el-radio-group>
+              </el-form-item>
+            </el-col>
+            <el-col :span="10">
+              <el-form-item label="失败重试次数">
+                <el-input-number v-model="editForm.retryMaxCount" :min="0" :max="5" style="width: 100%" />
+              </el-form-item>
+            </el-col>
+          </el-row>
 
-        <el-form-item label="错失补偿策略">
-          <el-select v-model="editForm.misfirePolicy" style="width: 100%">
-            <el-option :value="1" label="1 - 忽略错失按正常下一次触发（推荐）" />
-            <el-option :value="2" label="2 - 立即补偿触发一次" />
-            <el-option :value="3" label="3 - 全部补齐错失触发" />
-          </el-select>
-        </el-form-item>
+          <el-form-item label="错失补偿策略">
+            <el-select v-model="editForm.misfirePolicy" style="width: 100%">
+              <el-option :value="1" label="1 - 忽略错失按正常下一次触发（推荐）" />
+              <el-option :value="2" label="2 - 立即补偿触发一次" />
+              <el-option :value="3" label="3 - 全部补齐错失触发" />
+            </el-select>
+          </el-form-item>
 
-        <el-form-item label="失败重试次数">
-          <el-input-number v-model="editForm.retryMaxCount" :min="0" :max="5" />
-        </el-form-item>
-
-        <el-form-item label="备注说明">
-          <el-input v-model="editForm.remarkText" type="textarea" :rows="2" maxlength="500" />
-        </el-form-item>
-      </el-form>
+          <el-form-item label="备注说明">
+            <el-input v-model="editForm.remarkText" type="textarea" :rows="2" maxlength="500" />
+          </el-form-item>
+        </el-form>
+      </div>
 
       <template #footer>
         <el-button @click="editVisible = false">取消</el-button>
@@ -488,3 +508,32 @@ onMounted(() => {
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.job-edit-body {
+  max-height: calc(100vh - 220px);
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.cron-preview-box {
+  margin-top: 8px;
+  width: 100%;
+  background: var(--el-fill-color-light);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.cron-preview-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.cron-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 16px;
+}
+</style>

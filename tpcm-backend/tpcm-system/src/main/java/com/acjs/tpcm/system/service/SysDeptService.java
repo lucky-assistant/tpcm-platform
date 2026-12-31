@@ -2,6 +2,7 @@ package com.acjs.tpcm.system.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.acjs.tpcm.common.exception.BizException;
+import com.acjs.tpcm.framework.audit.AuditContext;
 import com.acjs.tpcm.common.utils.StringUtils;
 import com.acjs.tpcm.common.utils.TreeUtils;
 import com.acjs.tpcm.framework.orm.TransactionUtils;
@@ -265,6 +266,7 @@ public class SysDeptService {
                         new LambdaQueryWrapper<SysRoleDept>().eq(SysRoleDept::getDeptId, id))
                 .stream().map(SysRoleDept::getRoleId).collect(Collectors.toSet());
 
+        AuditContext.setSummary("删除部门「" + dept.getDeptName() + "」（ID=" + id + "）");
         deptMapper.deleteById(id);
         roleDeptMapper.delete(new LambdaQueryWrapper<SysRoleDept>().eq(SysRoleDept::getDeptId, id));
 

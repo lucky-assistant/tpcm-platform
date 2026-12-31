@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.acjs.tpcm.common.exception.BizException;
 import com.acjs.tpcm.common.utils.StringUtils;
 import com.acjs.tpcm.common.utils.TreeUtils;
+import com.acjs.tpcm.framework.audit.AuditContext;
 import com.acjs.tpcm.framework.orm.TransactionUtils;
 import com.acjs.tpcm.framework.security.manager.DataScopeHelper;
 import com.acjs.tpcm.framework.security.manager.SecurityContextUtils;
@@ -106,6 +107,13 @@ public class SysRolePermService {
      * 查询角色管理列表（按操作者权限分层过滤：超管看全部，非超管仅见自身持有角色及权限上限内的角色）。
      */
     public List<SysRole> listAllRoles() {
+        return listAllRoles(null, null);
+    }
+
+    /**
+     * 按关键字（角色名/编码）与状态筛选角色列表。
+     */
+    public List<SysRole> listAllRoles(String keyword, Integer statusFlag) {
         LoginUser operator = SecurityContextUtils.getLoginUser();
         if (operator == null) {
             return Collections.emptyList();
@@ -115,6 +123,13 @@ public class SysRolePermService {
                 .orderByAsc(SysRole::getId);
         if (!operator.isSuperAdmin()) {
             wrapper.ne(SysRole::getRoleCode, LoginUser.SUPER_ADMIN_ROLE);
+        }
+        if (statusFlag != null) {
+            wrapper.eq(SysRole::getStatusFlag, statusFlag);
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            String kw = keyword.trim();
+            wrapper.and(w -> w.like(SysRole::getRoleName, kw).or().like(SysRole::getRoleCode, kw));
         }
         List<SysRole> candidates = roleMapper.selectList(wrapper);
         if (operator.isSuperAdmin() || candidates.isEmpty()) {
@@ -244,6 +259,7 @@ public class SysRolePermService {
             throw new BizException("该角色下仍绑定有 " + boundUsers + " 名用户，请先解除绑定后再删除");
         }
 
+        AuditContext.setSummary("删除自定义角色「" + role.getRoleName() + "」（编码=" + role.getRoleCode() + ", ID=" + roleId + "）");
         // 三、核心写入：逻辑删除主表并清理子表
         roleMapper.deleteById(roleId);
         roleMenuMapper.delete(new LambdaQueryWrapper<SysRoleMenu>().eq(SysRoleMenu::getRoleId, roleId));

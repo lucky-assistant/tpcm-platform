@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.acjs.tpcm.common.crypto.DigestUtils;
 import com.acjs.tpcm.common.exception.BizException;
 import com.acjs.tpcm.common.utils.StringUtils;
+import com.acjs.tpcm.framework.audit.AuditContext;
 import com.acjs.tpcm.framework.cache.RedisUtils;
 import com.acjs.tpcm.framework.orm.TransactionUtils;
 import com.acjs.tpcm.framework.security.annotation.OpenApiAuth;
@@ -156,8 +157,20 @@ public class SysOpenAppService implements OpenApiAppVerifier {
     }
 
     public List<OpenAppVO> listAllOpenApps() {
-        List<SysOpenApp> list = openAppMapper.selectList(new LambdaQueryWrapper<SysOpenApp>()
-                .orderByDesc(SysOpenApp::getId));
+        return listAllOpenApps(null, null);
+    }
+
+    public List<OpenAppVO> listAllOpenApps(String keyword, Integer statusFlag) {
+        LambdaQueryWrapper<SysOpenApp> wrapper = new LambdaQueryWrapper<SysOpenApp>()
+                .orderByDesc(SysOpenApp::getId);
+        if (statusFlag != null) {
+            wrapper.eq(SysOpenApp::getStatusFlag, statusFlag);
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            String kw = keyword.trim();
+            wrapper.and(w -> w.like(SysOpenApp::getAppName, kw).or().like(SysOpenApp::getAppKey, kw));
+        }
+        List<SysOpenApp> list = openAppMapper.selectList(wrapper);
 
         return list.stream().map(entity -> {
             OpenAppVO vo = new OpenAppVO();
@@ -242,6 +255,7 @@ public class SysOpenAppService implements OpenApiAppVerifier {
         String newPlainSecret = "sk_" + DigestUtils.generateSaltHex();
         current.setAppSecretCipher(serverCryptoService.encryptStorageSecret(newPlainSecret));
         openAppMapper.updateById(current);
+        AuditContext.setSummary("轮换第三方应用密钥「" + current.getAppName() + "」（AppKey=" + current.getAppKey() + "）");
         evictAppCacheAfterCommit(current.getAppKey());
         return new OpenAppCredentialResultVO(current.getId(), current.getAppName(), current.getAppKey(), newPlainSecret);
     }
@@ -252,6 +266,7 @@ public class SysOpenAppService implements OpenApiAppVerifier {
         if (current == null) {
             return;
         }
+        AuditContext.setSummary("删除第三方应用凭证「" + current.getAppName() + "」（AppKey=" + current.getAppKey() + "）");
         openAppMapper.deleteById(id);
         evictAppCacheAfterCommit(current.getAppKey());
     }
