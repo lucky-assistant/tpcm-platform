@@ -291,3 +291,16 @@ X-Signature = HMAC_SM3_HEX(AppSecret, CanonicalString)
 | **审计与监控** | `GET /tpcm/audit/oper/page` & `/export` | `sys:audit:view` / `export` | 操作审计日志分页检索与 Excel 流式导出 |
 | | `GET /tpcm/audit/login/page` | `sys:audit:view` | 登录与会话安全审计日志分页检索 |
 | | `GET /tpcm/monitor/db-pool` & `/server` | `sys:monitor:view` | 采集 HikariCP 连接池、慢 SQL 与服务器运行监控指标 |
+
+
+---
+
+## 七、操作审计入参快照与文件流接口开发规范（补充约定）
+
+为保证操作审计 `request_param` 可回溯、低风险、不误记二进制流，所有新增与改造接口须遵守以下规范：
+
+1. **文件上传接口**：必须使用 Spring MVC 标准 `MultipartFile` / `MultipartFile[]` 接收，**严禁**在 JSON `@RequestBody` 中传递大段 Base64 或 `byte[]`；`AuditLogAspect` 会自动仅记录 `[UploadFile:文件名, size=字节数]` 占位信息。
+2. **文件下载/导出接口**：必须直接写入 `HttpServletResponse` 输出流（或使用 `ExcelUtils.exportByBatch` 流式写出），**严禁**返回文件内容大对象。
+3. **审计切面兜底**：除跳过 `HttpServletRequest / HttpServletResponse / InputStream / OutputStream / Reader / Writer` 外，对偶发出现的 `byte[]` 与 Spring `Resource` 也仅记大小/文件名占位；脱敏正则覆盖 `password / pwd / secret / token / salt / cipher / privateKey / cert / license / appSecret`。
+4. **删除与关键变更语义摘要**：在物理/逻辑删除及密钥轮换等只传 `id` 的接口中，Service 层应在删除前调用 `AuditContext.setSummary("...")` 写入人类可读对象信息（如用户名/账号、角色名/编码、部门名、字典名/编码）；切面在 `finally` 中读取后强制 `AuditContext.clear()`。
+5. **审计导出统一标准**：操作审计（`/audit/oper/export`）配套 `/export/check` 预检接口，单次 Excel 导出硬上限 **20,000 条**，超限直接拦截并提示缩小筛选范围；底层采用主键游标分批流式写入。
