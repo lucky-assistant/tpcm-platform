@@ -50,10 +50,19 @@ public class GlobalExceptionHandler {
     private String maxUploadFileSize = "1024MB";
 
     @ExceptionHandler(BizException.class)
-    public ResponseEntity<ApiResult<Void>> handleBizException(
+    public ResponseEntity<ApiResult<Object>> handleBizException(
             BizException ex, HttpServletRequest request, HttpServletResponse response) {
         log.warn("业务校验提示 [URI={}]: {}", request.getRequestURI(), ex.getMessage());
-        return jsonResponse(ApiResult.fail(ex.getCode(), ex.getMessage()), request, response);
+        ApiResult<Object> body = new ApiResult<>(ex.getCode(), ex.getMessage(), ex.getData());
+        if (response != null && response.isCommitted()) {
+            return null;
+        }
+        if (request != null) {
+            request.removeAttribute(HandlerMapping.PRODUCIBLE_MEDIA_TYPES_ATTRIBUTE);
+        }
+        return ResponseEntity.status(HttpStatus.OK)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

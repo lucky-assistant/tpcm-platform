@@ -1,6 +1,7 @@
 package com.acjs.tpcm.framework.sse;
 
 import java.io.Serializable;
+import java.util.Map;
 
 /**
  * 服务端 SSE 实时推送消息标准协议载荷
@@ -53,6 +54,11 @@ public class SseMessage implements Serializable {
     private String actionText;
 
     private long timestamp;
+
+    /**
+     * 可选结构化扩展载荷（供业务事件按需携带上下文信息）
+     */
+    private Map<String, Object> payload;
 
     public SseMessage() {
         this.timestamp = System.currentTimeMillis();
@@ -142,5 +148,13 @@ public class SseMessage implements Serializable {
 
     public void setTimestamp(long timestamp) {
         this.timestamp = timestamp;
+    }
+
+    public Map<String, Object> getPayload() {
+        return payload;
+    }
+
+    public void setPayload(Map<String, Object> payload) {
+        this.payload = payload;
     }
 }

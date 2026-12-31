@@ -102,10 +102,29 @@ public class MybatisPlusConfig {
      */
     private long resolveOrLeaseWorkerId(long datacenterId) {
         String explicit = System.getProperty("tpcm.snowflake.worker-id");
-        if (explicit != null && !explicit.isBlank()) {
-            return Long.parseLong(explicit.trim());
-        }
         String owner = "node-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        if (explicit != null && !explicit.isBlank()) {
+            long explicitId = Long.parseLong(explicit.trim());
+            if (explicitId < 0L || explicitId > 31L) {
+                throw new IllegalArgumentException("tpcm.snowflake.worker-id 必须在 0 ~ 31 之间: " + explicitId);
+            }
+            String leaseKey = WORKER_LEASE_KEY_PREFIX + datacenterId + ":" + explicitId;
+            boolean ok;
+            try {
+                ok = redisUtils.setIfAbsent(leaseKey, owner, WORKER_LEASE_TTL);
+            } catch (Exception e) {
+                log.warn("[SNOWFLAKE-LEASE] 显式 workerId={} Redis 占位异常，放行使用: {}", explicitId, e.getMessage());
+                return explicitId;
+            }
+            if (!ok) {
+                throw new IllegalStateException(
+                        "雪花节点 workerId=" + explicitId + " 已被其他存活实例占用（" + leaseKey + "），禁止冲突启动");
+            }
+            this.leasedWorkerKey = leaseKey;
+            this.leasedWorkerOwner = owner;
+            log.info("[SNOWFLAKE-LEASE] 显式 workerId={} 已成功抢占 Redis 租约: {}", explicitId, leaseKey);
+            return explicitId;
+        }
         try {
             for (long candidate = 0L; candidate <= 31L; candidate++) {
                 String leaseKey = WORKER_LEASE_KEY_PREFIX + datacenterId + ":" + candidate;

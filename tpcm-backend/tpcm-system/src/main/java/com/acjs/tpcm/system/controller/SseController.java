@@ -56,7 +56,10 @@ public class SseController {
             response.flushBuffer();
             return null;
         }
-        return sseSessionManager.connect(principal.getUserId(), principal.getTokenId());
+        Set<String> perms = principal.isSuperAdmin()
+                ? Set.of(LoginUser.ALL_PERMISSION_WILDCARD)
+                : (principal.getPermCodes() == null ? Set.of() : principal.getPermCodes());
+        return sseSessionManager.connect(principal.getUserId(), principal.getTokenId(), perms);
     }
 
     /**

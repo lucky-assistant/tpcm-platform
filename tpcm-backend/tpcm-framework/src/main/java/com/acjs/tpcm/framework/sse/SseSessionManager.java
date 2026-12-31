@@ -69,7 +69,7 @@ public class SseSessionManager {
      */
     private volatile Consumer<SseDispatchPacket> clusterPublisher;
 
-    private record SseClientHolder(Long userId, String tokenId, SseEmitter emitter) {
+    private record SseClientHolder(Long userId, String tokenId, Set<String> permCodes, SseEmitter emitter) {
     }
 
     /**
@@ -80,11 +80,13 @@ public class SseSessionManager {
         public static final String ACTION_CLOSE_TOKEN = "CLOSE_TOKEN";
         public static final String ACTION_SEND_USER = "SEND_USER";
         public static final String ACTION_BROADCAST = "BROADCAST";
+        public static final String ACTION_BROADCAST_PERM = "BROADCAST_PERM";
 
         private String nodeId;
         private String action;
         private String tokenId;
         private Long userId;
+        private String requiredPerm;
         private String reason;
         private SseMessage message;
 
@@ -92,11 +94,16 @@ public class SseSessionManager {
         }
 
         public static SseDispatchPacket of(String action, String tokenId, Long userId, String reason, SseMessage message) {
+            return ofPerm(action, tokenId, userId, null, reason, message);
+        }
+
+        public static SseDispatchPacket ofPerm(String action, String tokenId, Long userId, String requiredPerm, String reason, SseMessage message) {
             SseDispatchPacket p = new SseDispatchPacket();
             p.setNodeId(CURRENT_NODE_ID);
             p.setAction(action);
             p.setTokenId(tokenId);
             p.setUserId(userId);
+            p.setRequiredPerm(requiredPerm);
             p.setReason(reason);
             p.setMessage(message);
             return p;
@@ -110,6 +117,8 @@ public class SseSessionManager {
         public void setTokenId(String tokenId) { this.tokenId = tokenId; }
         public Long getUserId() { return userId; }
         public void setUserId(Long userId) { this.userId = userId; }
+        public String getRequiredPerm() { return requiredPerm; }
+        public void setRequiredPerm(String requiredPerm) { this.requiredPerm = requiredPerm; }
         public String getReason() { return reason; }
         public void setReason(String reason) { this.reason = reason; }
         public SseMessage getMessage() { return message; }
@@ -133,11 +142,16 @@ public class SseSessionManager {
      * 建立新的 SSE 订阅连接（同一 Token 多标签页共存，原子注册并先绑定生命周期回调防止并发孤儿泄漏）
      */
     public SseEmitter connect(Long userId, String tokenId) {
+        return connect(userId, tokenId, Set.of());
+    }
+
+    public SseEmitter connect(Long userId, String tokenId, Set<String> permCodes) {
         if (tokenId == null || tokenId.isBlank()) {
             throw new IllegalArgumentException("tokenId 不能为空");
         }
+        Set<String> safePerms = (permCodes == null || permCodes.isEmpty()) ? Set.of() : Set.copyOf(permCodes);
         SseEmitter emitter = new SseEmitter(NO_TIMEOUT);
-        SseClientHolder holder = new SseClientHolder(userId, tokenId, emitter);
+        SseClientHolder holder = new SseClientHolder(userId, tokenId, safePerms, emitter);
         // 先绑定清理回调再发布到注册表，避免连接在发布后、回调绑定前被并发关闭导致映射表残留
         emitter.onCompletion(() -> removeHolder(tokenId, holder));
         emitter.onTimeout(() -> removeHolder(tokenId, holder));
@@ -260,6 +274,38 @@ public class SseSessionManager {
             for (SseClientHolder holder : holders) {
                 if (sendPreparedJson(holder, message.getEventType(), json)) {
                     count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 按权限码向持有对应权限（或全站通配 {@code *:*:*}）的在线会话广播，严格遵守三员分立边界。
+     */
+    public int broadcastByPerm(String requiredPerm, SseMessage message) {
+        if (message == null || requiredPerm == null || requiredPerm.isBlank()) {
+            return 0;
+        }
+        int count = broadcastByPermLocal(requiredPerm, message);
+        publishClusterPacket(SseDispatchPacket.ofPerm(
+                SseDispatchPacket.ACTION_BROADCAST_PERM, null, null, requiredPerm, null, message));
+        return count;
+    }
+
+    public int broadcastByPermLocal(String requiredPerm, SseMessage message) {
+        if (message == null || requiredPerm == null || requiredPerm.isBlank() || tokenEmitterMap.isEmpty()) {
+            return 0;
+        }
+        String json = JsonUtils.toWebSafeJson(message);
+        int count = 0;
+        for (List<SseClientHolder> holders : tokenEmitterMap.values()) {
+            for (SseClientHolder holder : holders) {
+                Set<String> perms = holder.permCodes();
+                if (perms != null && (perms.contains("*:*:*") || perms.contains(requiredPerm))) {
+                    if (sendPreparedJson(holder, message.getEventType(), json)) {
+                        count++;
+                    }
                 }
             }
         }

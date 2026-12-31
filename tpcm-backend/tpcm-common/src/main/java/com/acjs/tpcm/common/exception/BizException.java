@@ -13,43 +13,67 @@ import com.acjs.tpcm.common.enums.ResultCode;
 public class BizException extends RuntimeException {
 
     private final int code;
+    private final Object data;
 
     public BizException(String message) {
         super(message);
         this.code = ResultCode.BAD_REQUEST.getCode();
+        this.data = null;
     }
 
     public BizException(String message, Throwable cause) {
         super(message, cause);
         this.code = ResultCode.BAD_REQUEST.getCode();
+        this.data = null;
     }
 
     public BizException(IResultCode resultCode) {
         super(resultCode.getMessage());
         this.code = resultCode.getCode();
+        this.data = null;
     }
 
     public BizException(IResultCode resultCode, String customMessage) {
         super(customMessage);
         this.code = resultCode.getCode();
+        this.data = null;
+    }
+
+    public BizException(IResultCode resultCode, String customMessage, Object data) {
+        super(customMessage);
+        this.code = resultCode.getCode();
+        this.data = data;
     }
 
     public BizException(IResultCode resultCode, String customMessage, Throwable cause) {
         super(customMessage, cause);
         this.code = resultCode.getCode();
+        this.data = null;
     }
 
     public BizException(int code, String message) {
         super(message);
         this.code = code;
+        this.data = null;
+    }
+
+    public BizException(int code, String message, Object data) {
+        super(message);
+        this.code = code;
+        this.data = data;
     }
 
     public BizException(int code, String message, Throwable cause) {
         super(message, cause);
         this.code = code;
+        this.data = null;
     }
 
     public int getCode() {
         return code;
+    }
+
+    public Object getData() {
+        return data;
     }
 }

@@ -1,8 +1,10 @@
 package com.acjs.tpcm.framework.excel;
 
+import cn.idev.excel.ExcelWriter;
 import cn.idev.excel.FastExcel;
 import cn.idev.excel.context.AnalysisContext;
 import cn.idev.excel.read.listener.ReadListener;
+import cn.idev.excel.write.metadata.WriteSheet;
 import cn.idev.excel.write.style.column.LongestMatchColumnWidthStyleStrategy;
 import com.acjs.tpcm.common.exception.BizException;
 import com.acjs.tpcm.common.utils.FileUtils;
@@ -19,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * 轻量级流式 Excel 导入导出工具类（基于 {@code FastExcel}，置于 framework 模块避免 POI 膨胀污染 common）
@@ -94,6 +97,47 @@ public final class ExcelUtils {
         if (response != null && !response.isCommitted()) {
             // 清除已设置的附件下载头，防止 GlobalExceptionHandler 返回的 JSON 报错被浏览器当成损坏 .xlsx 下载
             response.reset();
+        }
+    }
+
+    /**
+     * 按批游标流式导出为 .xlsx 文件响应（适合万级导出，避免一次性将全部记录拉入 JVM 内存）。
+     * {@code batchSupplier} 每次返回一批数据，返回 {@code null} 或空集合时结束写入。
+     */
+    public static <T> void exportByBatch(
+            HttpServletResponse response,
+            String fileTitle,
+            String sheetName,
+            Class<T> headClass,
+            Supplier<List<T>> batchSupplier) {
+        Objects.requireNonNull(batchSupplier, "分批数据提供器不能为空");
+        String baseTitle = (fileTitle == null || fileTitle.isBlank()) ? "export_data" : fileTitle.trim();
+        String filename = baseTitle + "_" + LocalDateTime.now().format(EXPORT_TIME_FORMATTER) + ".xlsx";
+        WebFileDownloadUtils.applyAttachmentHeaders(response, filename, XLSX_CONTENT_TYPE);
+        String effectiveSheet = sheetName == null || sheetName.isBlank() ? "Sheet1" : sheetName;
+        try (ExcelWriter writer = FastExcel.write(response.getOutputStream(), headClass)
+                .autoCloseStream(false)
+                .registerWriteHandler(new LongestMatchColumnWidthStyleStrategy())
+                .build()) {
+            WriteSheet sheet = FastExcel.writerSheet(effectiveSheet).build();
+            boolean wroteAny = false;
+            while (true) {
+                List<T> batch = batchSupplier.get();
+                if (batch == null || batch.isEmpty()) {
+                    break;
+                }
+                writer.write(batch, sheet);
+                wroteAny = true;
+            }
+            if (!wroteAny) {
+                writer.write(List.of(), sheet);
+            }
+        } catch (IOException e) {
+            resetResponseIfUncommitted(response);
+            throw new BizException("流式导出 Excel 文件流失败: " + e.getMessage());
+        } catch (RuntimeException e) {
+            resetResponseIfUncommitted(response);
+            throw e;
         }
     }
 

@@ -101,6 +101,8 @@ public class SseClusterSyncConfig {
                     sseSessionManager.sendToUserLocal(packet.getUserId(), packet.getMessage());
             case SseSessionManager.SseDispatchPacket.ACTION_BROADCAST ->
                     sseSessionManager.broadcastLocal(packet.getMessage());
+            case SseSessionManager.SseDispatchPacket.ACTION_BROADCAST_PERM ->
+                    sseSessionManager.broadcastByPermLocal(packet.getRequiredPerm(), packet.getMessage());
             default -> log.debug("忽略未知跨节点 SSE 指令类型: {}", packet.getAction());
         }
     }
