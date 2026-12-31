@@ -2,7 +2,6 @@ package com.acjs.tpcm.system.domain.entity;
 
 import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.TableField;
-import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.acjs.tpcm.framework.orm.BaseEntity;
 
@@ -27,10 +26,6 @@ public class SysDictType extends BaseEntity {
     /** 备注说明 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String remarkText;
-
-    /** 逻辑删除标识（0-未删除，删除时写入自身主键 ID） */
-    @TableLogic(value = "0", delval = "id")
-    private Long deletedId;
 
     public String getDictCode() {
         return dictCode;
@@ -70,13 +65,5 @@ public class SysDictType extends BaseEntity {
 
     public void setRemarkText(String remarkText) {
         this.remarkText = remarkText;
-    }
-
-    public Long getDeletedId() {
-        return deletedId;
-    }
-
-    public void setDeletedId(Long deletedId) {
-        this.deletedId = deletedId;
     }
 }

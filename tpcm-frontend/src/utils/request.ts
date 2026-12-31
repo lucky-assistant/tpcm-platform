@@ -3,6 +3,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { ApiResult } from '@/types/api'
 import { getStorageText, setStorageText } from './storage'
 
+declare module 'axios' {
+  export interface AxiosRequestConfig {
+    /** 静默跳过非 401/4011 的全局错误弹窗（供升级重启期间的后台轮询等场景使用） */
+    silentError?: boolean
+  }
+}
+
 /**
  * 全局统一 HTTP 请求封装（基于 Axios）
  * 核心职责：
@@ -58,7 +65,12 @@ let lastForcePwdNotifyTime = 0
 /**
  * 统一处理业务非 200 状态码（无论是 HTTP 200 返回还是 HTTP 4xx/5xx 返回）
  */
-export function handleBusinessError(code: number, message?: string, requestUrl?: string): void {
+export function handleBusinessError(
+  code: number,
+  message?: string,
+  requestUrl?: string,
+  silentError = false
+): void {
   // 1. 登录态失效或尚未登录：防抖弹窗引导重新登录
   if (code === 401) {
     // 路由守卫校验 /auth/me 或退出登录 /auth/logout 遇到 401 时静默交由调用方回跳 /login，避免在登录页残留孤儿弹窗
@@ -105,6 +117,9 @@ export function handleBusinessError(code: number, message?: string, requestUrl?:
   }
 
   // 3. 其他受控业务提示（如 400 参数校验、403 无权限、409 唯一约束冲突、4291 防重复提交等）
+  if (silentError) {
+    return
+  }
   ElMessage.error(message || '请求处理失败，请稍后重试')
 }
 
@@ -128,6 +143,18 @@ service.interceptors.request.use(
   (error) => Promise.reject(error)
 )
 
+export interface BusinessError extends Error {
+  code?: number
+  data?: unknown
+}
+
+function createBusinessError(code: number, message: string, data?: unknown): BusinessError {
+  const err = new Error(message) as BusinessError
+  err.code = code
+  err.data = data
+  return err
+}
+
 // 响应拦截器：统一解包 ApiResult<T>
 service.interceptors.response.use(
   (response: AxiosResponse<ApiResult<unknown>>) => {
@@ -139,8 +166,13 @@ service.interceptors.response.use(
     if (res.code === 200) {
       return res.data as unknown as AxiosResponse
     }
-    handleBusinessError(res.code, res.message, response.config?.url)
-    return Promise.reject(new Error(res.message || '业务请求失败'))
+    handleBusinessError(
+      res.code,
+      res.message,
+      response.config?.url,
+      Boolean(response.config?.silentError)
+    )
+    return Promise.reject(createBusinessError(res.code, res.message || '业务请求失败', res.data))
   },
   (error) => {
     // 主动取消的请求（AbortController / CancelToken）静默透传，不误弹“canceled”错误提示
@@ -148,16 +180,19 @@ service.interceptors.response.use(
       return Promise.reject(error)
     }
     const reqUrl = error?.config?.url as string | undefined
+    const silentError = Boolean(error?.config?.silentError)
     // 优先解析后端 SecurityFilter 或 GlobalExceptionHandler 返回的标准 JSON ApiResult
     const errData = error?.response?.data as Partial<ApiResult<unknown>> | undefined
     if (errData && typeof errData.code === 'number') {
-      handleBusinessError(errData.code, errData.message, reqUrl)
-      return Promise.reject(new Error(errData.message || '请求失败'))
+      handleBusinessError(errData.code, errData.message, reqUrl, silentError)
+      return Promise.reject(createBusinessError(errData.code, errData.message || '请求失败', errData.data))
     }
 
     const status = error?.response?.status as number | undefined
     if (status === 401) {
-      handleBusinessError(401, '登录状态已失效，请重新登录', reqUrl)
+      handleBusinessError(401, '登录状态已失效，请重新登录', reqUrl, silentError)
+    } else if (silentError) {
+      return Promise.reject(error)
     } else if (status === 403) {
       ElMessage.error('抱歉，您没有执行该操作的权限')
     } else if (status === 404) {

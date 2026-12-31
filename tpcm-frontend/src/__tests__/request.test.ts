@@ -47,8 +47,12 @@ describe('utils/request HTTP contract & auth lifecycle', () => {
     expect(warnSpy).toHaveBeenCalled()
     expect(onForcePasswordChange).toHaveBeenCalledTimes(1)
 
-    // 3. 403 无权限与 4291 防重提交应给出错误提示
+    // 3. 403 无权限与 4291 防重提交应给出错误提示；silentError=true 时跳过弹窗
     handleBusinessError(403, '权限不足', '/system/users')
     expect(errorSpy).toHaveBeenCalledWith('权限不足')
+
+    errorSpy.mockClear()
+    handleBusinessError(500, '重启窗口期异常', '/system/upgrades/overview', true)
+    expect(errorSpy).not.toHaveBeenCalled()
   })
 })

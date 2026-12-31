@@ -76,7 +76,6 @@ class SysDictControllerE2ETest {
         commonType.setDictName("通用启停状态");
         commonType.setStatusFlag(1);
         commonType.setBuiltinFlag(1);
-        commonType.setDeletedId(0L);
         typeStore.put(commonType.getId(), commonType);
 
         SysDictItem onItem = new SysDictItem();
@@ -299,7 +298,6 @@ class SysDictControllerE2ETest {
                         case "insert" -> {
                             SysDictType t = (SysDictType) args[0];
                             if (t.getId() == null) t.setId(IdUtils.nextSnowflakeId());
-                            if (t.getDeletedId() == null) t.setDeletedId(0L);
                             typeStore.put(t.getId(), t);
                             return 1;
                         }
@@ -394,7 +392,6 @@ class SysDictControllerE2ETest {
             case "dict_code" -> t.getDictCode();
             case "dict_name" -> t.getDictName();
             case "status_flag" -> t.getStatusFlag();
-            case "deleted_id" -> t.getDeletedId();
             default -> null;
         });
     }

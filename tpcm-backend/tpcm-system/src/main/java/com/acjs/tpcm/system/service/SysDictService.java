@@ -2,6 +2,7 @@ package com.acjs.tpcm.system.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.acjs.tpcm.common.exception.BizException;
+import com.acjs.tpcm.framework.audit.AuditContext;
 import com.acjs.tpcm.common.utils.JsonUtils;
 import com.acjs.tpcm.common.utils.StringUtils;
 import com.acjs.tpcm.framework.cache.RedisUtils;
@@ -30,7 +31,7 @@ import java.util.Set;
  * 数据字典类型与字典项管理服务。
  * <p>
  * 契约与不变量：
- * 1. 字典编码（{@code dict_code}）统一归一化为小写，未逻辑删除范围内唯一，创建后一律不可修改；
+ * 1. 字典编码（{@code dict_code}）统一归一化为小写，全局唯一，创建后一律不可修改；
  * 2. 字典项存储键值（{@code item_value}）创建后一律不可修改，避免破坏历史业务数据映射；
  * 3. 行级 {@code builtin_flag = 1} 统一控制内置保护：内置字典类型禁止改码、停用、删除及页面新增数据项；
  *    内置字典项禁止删除、修改存储键值或停用（仅可调整展示标签、颜色、排序与备注）；
@@ -124,7 +125,7 @@ public class SysDictService {
     }
 
     /**
-     * 删除字典类型（逻辑删除主表），并在事务提交后清理缓存。
+     * 物理删除字典类型（主表），并在事务提交后清理缓存。
      * <p>
      * 幂等语义：目标已不存在时直接返回；内置字典与仍含子项的字典均拒绝删除，防止破坏页面翻译。
      * </p>
@@ -144,6 +145,7 @@ public class SysDictService {
             throw new BizException("该字典类型下仍存在 " + itemCount + " 个数据项，请先删除数据项后再删除");
         }
 
+        AuditContext.setSummary("删除字典类型「" + type.getDictName() + "」（编码=" + type.getDictCode() + ", ID=" + id + "）");
         dictTypeMapper.deleteById(id);
         String codeToEvict = type.getDictCode();
         TransactionUtils.afterCommit(() -> evictDictCache(codeToEvict));
@@ -276,6 +278,7 @@ public class SysDictService {
         if (isBuiltinItem(item)) {
             throw new BizException("内置字典项 [" + item.getItemLabel() + "] 不允许删除");
         }
+        AuditContext.setSummary("删除字典项「" + item.getItemLabel() + "」（字典=" + item.getDictCode() + ", 值=" + item.getItemValue() + "）");
         dictItemMapper.deleteById(id);
         String codeToEvict = item.getDictCode();
         TransactionUtils.afterCommit(() -> evictDictCache(codeToEvict));
@@ -314,7 +317,6 @@ public class SysDictService {
         // 页面人工新增一律标为自定义，确保可随时修正或删除
         entity.setBuiltinFlag(BUILTIN_NO);
         entity.setRemarkText(StringUtils.trimToNull(dto.getRemarkText()));
-        entity.setDeletedId(0L);
         dictTypeMapper.insert(entity);
     }
 
@@ -413,7 +415,7 @@ public class SysDictService {
         return item != null && item.getBuiltinFlag() != null && item.getBuiltinFlag() == BUILTIN_YES;
     }
 
-    /** 按唯一索引列 dict_code（结合逻辑删除）查询字典类型 */
+    /** 按全局唯一索引列 dict_code 查询字典类型 */
     private SysDictType findDictTypeByCode(String normalizedCode) {
         return dictTypeMapper.selectOne(new LambdaQueryWrapper<SysDictType>()
                 .eq(SysDictType::getDictCode, normalizedCode));

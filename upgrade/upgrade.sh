@@ -27,6 +27,9 @@ PG_PASS="${PG_PASS:-TrustDB@15793}"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-180}"
 MIN_FREE_MB="${MIN_FREE_MB:-500}"
 
+WORK_DIR=""
+RESULT_WRITTEN=0
+
 mkdir -p "${UPGRADE_DIR}" "${BACKUP_ROOT}"
 if [[ "${MODE}" == "apply" || "${MODE}" == "rollback" ]]; then
   exec >> "${LOG_FILE}" 2>&1
@@ -34,16 +37,47 @@ fi
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 
+json_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk '{
+    if (NR > 1) printf "\\n";
+    sub(/\r$/, "");
+    printf "%s", $0
+  }'
+}
+
 write_result() {
   local status="$1"
   local version="$2"
   local msg="$3"
-  local escaped
-  escaped="$(printf '%s' "${msg}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-  cat > "${RESULT_FILE}" <<EOF
-{"recordId":${RECORD_ID},"status":"${status}","version":"${version}","message":"${escaped}"}
+  local escaped_msg escaped_ver tmp_file
+  escaped_msg="$(json_escape "${msg}")"
+  escaped_ver="$(json_escape "${version}")"
+  tmp_file="${RESULT_FILE}.tmp.$$"
+  cat > "${tmp_file}" <<EOF
+{"recordId":${RECORD_ID},"status":"${status}","version":"${escaped_ver}","message":"${escaped_msg}"}
 EOF
+  # 原子替换，防止 Java 端读到半截 JSON
+  mv -f "${tmp_file}" "${RESULT_FILE}"
+  RESULT_WRITTEN=1
 }
+
+cleanup_and_finalize() {
+  local rc=$?
+  if [[ -n "${WORK_DIR}" && -d "${WORK_DIR}" ]]; then
+    rm -rf "${WORK_DIR}"
+  fi
+  if [[ "${rc}" -ne 0 && "${RESULT_WRITTEN}" -eq 0 ]]; then
+    if [[ "${MODE}" == "apply" ]]; then
+      log "ERROR: 升级脚本异常退出 (exit=${rc})，写入兜底 FAILED 状态"
+      write_result "FAILED" "" "升级脚本异常退出 (exit=${rc})，请查看日志排查"
+    elif [[ "${MODE}" == "rollback" ]]; then
+      log "ERROR: 回退脚本异常退出 (exit=${rc})，写入兜底 ROLLBACK_FAILED 状态"
+      write_result "ROLLBACK_FAILED" "" "回退脚本异常退出 (exit=${rc})，请查看日志排查"
+    fi
+  fi
+}
+
+trap cleanup_and_finalize EXIT
 
 check_disk_space() {
   local avail_mb
@@ -54,6 +88,25 @@ check_disk_space() {
   fi
   log "磁盘空间预检通过：${BASE_DIR} 当前可用 ${avail_mb}MB (阈值 ${MIN_FREE_MB}MB)"
   return 0
+}
+
+extract_package() {
+  local pkg="$1"
+  local dest="$2"
+  if [[ "${pkg}" == *.zip ]]; then
+    if ! command -v unzip >/dev/null 2>&1; then
+      log "ERROR: 系统未安装 unzip 工具，无法解压 .zip 升级包"
+      return 1
+    fi
+    unzip -qo "${pkg}" -d "${dest}"
+  else
+    tar -xzf "${pkg}" -C "${dest}"
+  fi
+}
+
+is_safe_version() {
+  local ver="$1"
+  [[ -n "${ver}" && "${ver}" =~ ^[0-9A-Za-z._-]{1,64}$ ]]
 }
 
 wait_health() {
@@ -121,14 +174,14 @@ if [[ "${MODE}" == "apply" ]]; then
   fi
 
   WORK_DIR="$(mktemp -d)"
-  trap 'rm -rf "${WORK_DIR}"' EXIT
 
   log "[1/6] 解压升级包至临时目录: ${WORK_DIR}"
-  if [[ "${PKG_PATH}" == *.zip ]]; then
-    unzip -qo "${PKG_PATH}" -d "${WORK_DIR}"
-  else
-    tar -xzf "${PKG_PATH}" -C "${WORK_DIR}"
+  if ! extract_package "${PKG_PATH}" "${WORK_DIR}"; then
+    write_result "FAILED" "" "解压升级包失败，请检查包文件完整性或 unzip 环境"
+    exit 1
   fi
+
+  SQL_PATH="$(find "${WORK_DIR}" -maxdepth 3 -path "*/sql/upgrade.sql" -type f | head -n 1 || true)"
 
   log "[2/6] 提前停止 tpcm-admin 后端服务，防止备份与数据库变更期间并发写入..."
   "${BASE_DIR}/tpcm.sh" stop tpcm-admin || true
@@ -142,11 +195,27 @@ if [[ "${MODE}" == "apply" ]]; then
     rm -rf "${BACKUP_DIR}/dist"
     cp -a "${BASE_DIR}/frontend/dist" "${BACKUP_DIR}/dist"
   fi
-  if command -v pg_dump >/dev/null 2>&1; then
-    PGPASSWORD="${PG_PASS}" pg_dump -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" > "${BACKUP_DIR}/db_backup.sql" 2>/dev/null || log "WARN: pg_dump 跳过"
+
+  # 仅在含增量 SQL 时强制执行 pg_dump，且备份失败直接中止升级以防无法回溯数据
+  if [[ -n "${SQL_PATH}" ]]; then
+    if ! command -v pg_dump >/dev/null 2>&1; then
+      log "ERROR: 升级包包含增量 SQL，但系统未找到 pg_dump，无法完成数据库备份，已中止升级"
+      rm -rf "${BACKUP_DIR}"
+      "${BASE_DIR}/tpcm.sh" start tpcm-admin || true
+      write_result "FAILED" "" "升级包包含增量 SQL，但系统缺失 pg_dump 工具，已中止升级并恢复旧版服务"
+      exit 1
+    fi
+    log "检测到增量 SQL，正在执行数据库变更前全量备份..."
+    if ! PGPASSWORD="${PG_PASS}" pg_dump -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" > "${BACKUP_DIR}/db_backup.sql"; then
+      log "ERROR: pg_dump 数据库备份失败，已中止升级并恢复旧版服务"
+      rm -rf "${BACKUP_DIR}"
+      "${BASE_DIR}/tpcm.sh" start tpcm-admin || true
+      write_result "FAILED" "" "执行增量 SQL 前 pg_dump 备份失败，已中止升级并恢复旧版服务"
+      exit 1
+    fi
+    log "数据库备份完成: ${BACKUP_DIR}/db_backup.sql"
   fi
 
-  SQL_PATH="$(find "${WORK_DIR}" -maxdepth 3 -path "*/sql/upgrade.sql" -type f | head -n 1 || true)"
   if [[ -n "${SQL_PATH}" ]]; then
     log "[4/6] 检测到增量 SQL，以单事务 (-1) 模式原子执行: ${SQL_PATH}"
     if ! PGPASSWORD="${PG_PASS}" psql -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" -1 -v ON_ERROR_STOP=1 -f "${SQL_PATH}"; then
@@ -158,7 +227,7 @@ if [[ "${MODE}" == "apply" ]]; then
     fi
     log "增量 SQL 原子执行成功！"
   else
-    log "[4/6] 升级包不含增量 SQL，跳过数据库变更"
+    log "[4/6] 升级包不含增量 SQL，跳过数据库备份与变更"
   fi
 
   log "[5/6] 替换前后端升级产物并启动服务..."
@@ -205,7 +274,7 @@ elif [[ "${MODE}" == "rollback" ]]; then
 
   if [[ ! -d "${BACKUP_DIR}" ]]; then
     log "ERROR: 备份目录不存在: ${BACKUP_DIR}"
-    write_result "FAILED" "" "备份目录不存在，回退中止"
+    write_result "ROLLBACK_FAILED" "" "备份目录不存在，回退中止"
     exit 1
   fi
 
@@ -216,8 +285,9 @@ elif [[ "${MODE}" == "rollback" ]]; then
     write_result "ROLLED_BACK" "${PREV_VERSION}" "已成功回退至上一版本 V${PREV_VERSION} 并清理备份快照"
     exit 0
   else
-    log "ERROR: 回退后服务健康探活失败，请人工检查日志"
-    write_result "FAILED" "" "回退后服务健康探活失败"
+    # 回退探活失败时保留备份快照目录，便于人工排查或再次点击重试回退
+    log "ERROR: 回退后服务健康探活失败，已保留备份快照 ${BACKUP_DIR}，请人工检查日志或重试回退"
+    write_result "ROLLBACK_FAILED" "" "回退后服务健康探活失败，已保留备份快照以便重试"
     exit 1
   fi
 
@@ -232,21 +302,26 @@ elif [[ "${MODE}" == "manual-apply" ]]; then
 
   BACKUP_DIR="${BACKUP_ROOT}/manual_latest"
   WORK_DIR="$(mktemp -d)"
-  trap 'rm -rf "${WORK_DIR}"' EXIT
 
   log "==================== [SSH 手动升级] 开始解压: ${PKG_PATH} ===================="
-  if [[ "${PKG_PATH}" == *.zip ]]; then
-    unzip -qo "${PKG_PATH}" -d "${WORK_DIR}"
-  else
-    tar -xzf "${PKG_PATH}" -C "${WORK_DIR}"
-  fi
+  extract_package "${PKG_PATH}" "${WORK_DIR}"
 
   MANIFEST_PATH="$(find "${WORK_DIR}" -maxdepth 3 -name "manifest.json" -type f | head -n 1 || true)"
   TARGET_VERSION=""
   if [[ -n "${MANIFEST_PATH}" ]]; then
     TARGET_VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${MANIFEST_PATH}" | head -n 1)"
   fi
+  if [[ -n "${TARGET_VERSION}" ]] && ! is_safe_version "${TARGET_VERSION}"; then
+    log "ERROR: manifest.json 中版本号非法: ${TARGET_VERSION}"
+    exit 1
+  fi
   PREV_VERSION="$(PGPASSWORD="${PG_PASS}" psql -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" -tAc "SELECT config_value FROM sys_config WHERE config_key='system.app.version';" 2>/dev/null || echo "1.0.0.0")"
+  PREV_VERSION="$(printf '%s' "${PREV_VERSION}" | tr -d '[:space:]')"
+  if ! is_safe_version "${PREV_VERSION}"; then
+    PREV_VERSION="1.0.0.0"
+  fi
+
+  SQL_PATH="$(find "${WORK_DIR}" -maxdepth 3 -path "*/sql/upgrade.sql" -type f | head -n 1 || true)"
 
   "${BASE_DIR}/tpcm.sh" stop tpcm-admin || true
 
@@ -256,22 +331,24 @@ elif [[ "${MODE}" == "manual-apply" ]]; then
   echo "${PREV_VERSION}" > "${BACKUP_DIR}/.prev_version"
   [[ -f "${SVC_DIR}/tpcm-admin.jar" ]] && cp -f "${SVC_DIR}/tpcm-admin.jar" "${BACKUP_DIR}/tpcm-admin.jar"
   [[ -d "${BASE_DIR}/frontend/dist" ]] && cp -a "${BASE_DIR}/frontend/dist" "${BACKUP_DIR}/dist"
-  if command -v pg_dump >/dev/null 2>&1; then
-    PGPASSWORD="${PG_PASS}" pg_dump -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" > "${BACKUP_DIR}/db_backup.sql" 2>/dev/null || true
-  fi
 
-  SQL_PATH="$(find "${WORK_DIR}" -maxdepth 3 -path "*/sql/upgrade.sql" -type f | head -n 1 || true)"
   if [[ -n "${SQL_PATH}" ]]; then
+    if ! command -v pg_dump >/dev/null 2>&1; then
+      log "ERROR: 升级包包含增量 SQL，但系统未找到 pg_dump，已中止升级"
+      "${BASE_DIR}/tpcm.sh" start tpcm-admin || true
+      exit 1
+    fi
+    if ! PGPASSWORD="${PG_PASS}" pg_dump -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" > "${BACKUP_DIR}/db_backup.sql"; then
+      log "ERROR: pg_dump 数据库备份失败，已中止升级"
+      "${BASE_DIR}/tpcm.sh" start tpcm-admin || true
+      exit 1
+    fi
     log "以单事务 (-1) 模式执行增量 SQL: ${SQL_PATH}"
     if ! PGPASSWORD="${PG_PASS}" psql -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" -1 -v ON_ERROR_STOP=1 -f "${SQL_PATH}"; then
       log "ERROR: 增量 SQL 执行失败（已回滚），恢复启动旧版后端"
       "${BASE_DIR}/tpcm.sh" start tpcm-admin || true
       exit 1
     fi
-  fi
-
-  if [[ -n "${TARGET_VERSION}" ]]; then
-    PGPASSWORD="${PG_PASS}" psql -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" -c "UPDATE sys_config SET config_value='${TARGET_VERSION}', update_time=NOW() WHERE config_key='system.app.version';" >/dev/null 2>&1 || true
   fi
 
   JAR_PATH="$(find "${WORK_DIR}" -maxdepth 3 -path "*/backend/tpcm-admin.jar" -type f | head -n 1 || true)"
@@ -287,11 +364,17 @@ elif [[ "${MODE}" == "manual-apply" ]]; then
   "${BASE_DIR}/tpcm.sh" reload nginx || "${BASE_DIR}/tpcm.sh" restart nginx || true
 
   if wait_health; then
+    if [[ -n "${TARGET_VERSION}" ]]; then
+      PGPASSWORD="${PG_PASS}" psql -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" \
+        -c "UPDATE sys_config SET config_value='${TARGET_VERSION}' WHERE config_key='system.app.version';" >/dev/null 2>&1 || true
+    fi
+    # SSH 手动升级后清零 Web 侧历史回退标记，防止管理员在界面误触发跨版本回退
+    PGPASSWORD="${PG_PASS}" psql -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" \
+      -c "UPDATE sys_upgrade_record SET rollback_available=0 WHERE rollback_available=1;" >/dev/null 2>&1 || true
     log "==================== [SSH 手动升级] 成功！当前版本 V${TARGET_VERSION:-unknown} (备份位于 ${BACKUP_DIR}) ===================="
     exit 0
   else
     log "[SSH 手动升级] 新版本探活失败，自动回滚旧版！"
-    PGPASSWORD="${PG_PASS}" psql -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" -c "UPDATE sys_config SET config_value='${PREV_VERSION}', update_time=NOW() WHERE config_key='system.app.version';" >/dev/null 2>&1 || true
     restore_backup "${BACKUP_DIR}"
     wait_health || true
     rm -rf "${BACKUP_DIR}"
@@ -305,14 +388,19 @@ elif [[ "${MODE}" == "manual-rollback" ]]; then
     exit 1
   fi
   PREV_VERSION="$(cat "${BACKUP_DIR}/.prev_version" 2>/dev/null || echo "1.0.0.0")"
-  PGPASSWORD="${PG_PASS}" psql -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" -c "UPDATE sys_config SET config_value='${PREV_VERSION}', update_time=NOW() WHERE config_key='system.app.version';" >/dev/null 2>&1 || true
+  PREV_VERSION="$(printf '%s' "${PREV_VERSION}" | tr -d '[:space:]')"
+  if ! is_safe_version "${PREV_VERSION}"; then
+    PREV_VERSION="1.0.0.0"
+  fi
   restore_backup "${BACKUP_DIR}"
   if wait_health; then
+    PGPASSWORD="${PG_PASS}" psql -h "${PG_HOST}" -p "${PG_PORT}" -U "${PG_USER}" -d "${PG_DB}" \
+      -c "UPDATE sys_config SET config_value='${PREV_VERSION}' WHERE config_key='system.app.version';" >/dev/null 2>&1 || true
     rm -rf "${BACKUP_DIR}"
     log "==================== [SSH 手动回退] 成功恢复至 V${PREV_VERSION}，已清理备份快照 ===================="
     exit 0
   else
-    log "[ERROR] 回退后服务健康探活失败，请检查后端日志"
+    log "[ERROR] 回退后服务健康探活失败，已保留备份快照 ${BACKUP_DIR}，请检查后端日志"
     exit 1
   fi
 else

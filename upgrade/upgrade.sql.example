@@ -11,5 +11,5 @@ INSERT INTO sys_config (
     create_by, create_time, update_by, update_time
 ) VALUES (
     60099, 'system.example.feature_flag', '示例特性开关', 'false', 'SYSTEM', 0, '增量升级模板示例项（可按需替换）',
-    10001, NOW(), 10001, NOW()
+    10001, '2026-12-30 00:00:00', 10001, '2026-12-30 00:00:00'
 ) ON CONFLICT (config_key) DO NOTHING;

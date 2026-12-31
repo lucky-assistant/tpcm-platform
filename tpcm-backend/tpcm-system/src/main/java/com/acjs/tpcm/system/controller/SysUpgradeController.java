@@ -31,17 +31,17 @@ public class SysUpgradeController {
 
     @PreAuthorize("@perm.has('sys:upgrade:view')")
     @GetMapping("/overview")
-    public ApiResult<UpgradeOverviewVO> overview() {
-        return ApiResult.ok(upgradeService.getOverview());
+    public ApiResult<UpgradeOverviewVO> overview(
+            @RequestParam(value = "versionNo", required = false) String versionNo,
+            @RequestParam(value = "upgradeStatus", required = false) String upgradeStatus) {
+        return ApiResult.ok(upgradeService.getOverview(versionNo, upgradeStatus));
     }
 
     @PreAuthorize("@perm.has('sys:upgrade:upload')")
     @AuditLog(module = "系统升级", action = "CREATE")
     @PostMapping("/upload")
-    public ApiResult<SysUpgradeRecord> upload(
-            @RequestParam("file") MultipartFile file,
-            @RequestParam(value = "expectedSha256", required = false) String expectedSha256) {
-        return ApiResult.ok(upgradeService.uploadPackage(file, expectedSha256));
+    public ApiResult<SysUpgradeRecord> upload(@RequestParam("file") MultipartFile file) {
+        return ApiResult.ok(upgradeService.uploadPackage(file));
     }
 
     @PreAuthorize("@perm.has('sys:upgrade:exec')")

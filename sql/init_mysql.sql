@@ -172,7 +172,6 @@ CREATE TABLE sys_dict_type (
     status_flag   SMALLINT      NOT NULL DEFAULT 1 COMMENT '状态（1-启用，0-停用）',
     builtin_flag  SMALLINT      NOT NULL DEFAULT 0 COMMENT '内置标识（1-系统内置，0-用户自定义）',
     remark_text   VARCHAR(500)  DEFAULT NULL COMMENT '备注说明',
-    deleted_id    BIGINT        NOT NULL DEFAULT 0 COMMENT '逻辑删除标识（0-未删除，删除时写入自身id）',
     create_by     BIGINT        DEFAULT NULL COMMENT '创建人用户ID',
     create_time   DATETIME      NOT NULL COMMENT '创建时间',
     update_by     BIGINT        DEFAULT NULL COMMENT '最后更新人用户ID',
@@ -180,7 +179,7 @@ CREATE TABLE sys_dict_type (
     CONSTRAINT pk_sys_dict_type PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='数据字典类型主表';
 
-CREATE UNIQUE INDEX uk_sys_dict_code ON sys_dict_type (dict_code, deleted_id);
+CREATE UNIQUE INDEX uk_sys_dict_code ON sys_dict_type (dict_code);
 
 DROP TABLE IF EXISTS sys_dict_item;
 CREATE TABLE sys_dict_item (
@@ -308,13 +307,12 @@ CREATE TABLE sys_upgrade_record (
     includes_frontend  TINYINT        NOT NULL DEFAULT 0 COMMENT '是否含前端dist',
     includes_sql       TINYINT        NOT NULL DEFAULT 0 COMMENT '是否含增量SQL',
     release_notes      VARCHAR(1000)  DEFAULT NULL COMMENT '版本变更说明',
-    upgrade_status     VARCHAR(32)    NOT NULL DEFAULT 'READY' COMMENT '状态',
+    upgrade_status     VARCHAR(32)    NOT NULL DEFAULT 'READY' COMMENT '状态（READY/UPGRADING/SUCCESS/FAILED/AUTO_ROLLED_BACK/ROLLED_BACK/ROLLBACK_FAILED）',
     backup_dir         VARCHAR(500)   DEFAULT NULL COMMENT '备份快照目录',
     rollback_available TINYINT        NOT NULL DEFAULT 0 COMMENT '是否可回退上一版',
     exec_log           TEXT           DEFAULT NULL COMMENT '执行日志',
     exec_time          DATETIME       DEFAULT NULL COMMENT '执行时间',
     finish_time        DATETIME       DEFAULT NULL COMMENT '完成时间',
-    deleted_id         BIGINT         NOT NULL DEFAULT 0 COMMENT '逻辑删除标记',
     create_by          BIGINT         DEFAULT NULL COMMENT '创建人ID',
     create_time        DATETIME       NOT NULL COMMENT '创建时间',
     update_by          BIGINT         DEFAULT NULL COMMENT '更新人ID',
@@ -493,12 +491,12 @@ INSERT INTO sys_config (
 
 -- 7. 预置常用基础数据字典
 INSERT INTO sys_dict_type (
-    id, dict_code, dict_name, status_flag, builtin_flag, remark_text, deleted_id, create_by, create_time, update_by, update_time
+    id, dict_code, dict_name, status_flag, builtin_flag, remark_text, create_by, create_time, update_by, update_time
 ) VALUES
-(70001, 'sys_common_status', '通用启停状态', 1, 1, '全站通用启用/停用状态字典',           0, 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(70002, 'sys_exec_result',   '执行结果状态', 1, 1, '审计日志与定时任务执行成功/失败状态', 0, 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(70003, 'sys_audit_action',  '审计操作类型', 1, 1, '操作审计动作分类字典',                0, 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
-(70004, 'sys_login_event',   '登录安全事件', 1, 1, '登录、锁定、超时及退登安全事件字典',  0, 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00');
+(70001, 'sys_common_status', '通用启停状态', 1, 1, '全站通用启用/停用状态字典',           10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(70002, 'sys_exec_result',   '执行结果状态', 1, 1, '审计日志与定时任务执行成功/失败状态', 10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(70003, 'sys_audit_action',  '审计操作类型', 1, 1, '操作审计动作分类字典',                10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00'),
+(70004, 'sys_login_event',   '登录安全事件', 1, 1, '登录、锁定、超时及退登安全事件字典',  10001, '2026-11-29 20:00:00', 10001, '2026-11-29 20:00:00');
 
 INSERT INTO sys_dict_item (
     id, dict_code, item_label, item_value, tag_style, sort_order, status_flag, builtin_flag, remark_text,

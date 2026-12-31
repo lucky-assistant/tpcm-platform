@@ -4,17 +4,23 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.acjs.tpcm.common.exception.BizException;
 import com.acjs.tpcm.common.utils.JsonUtils;
+import com.acjs.tpcm.framework.audit.AuditContext;
 import com.acjs.tpcm.framework.cache.RedisUtils;
 import com.acjs.tpcm.framework.orm.TransactionUtils;
 import com.acjs.tpcm.system.domain.entity.SysUpgradeRecord;
 import com.acjs.tpcm.system.domain.vo.UpgradeOverviewVO;
 import com.acjs.tpcm.system.mapper.SysUpgradeRecordMapper;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -33,9 +39,16 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
@@ -45,7 +58,8 @@ import java.util.zip.ZipInputStream;
  * 平台版本升级管理核心服务
  * <p>
  * 职责边界：
- * 1. Java 端负责升级包上传、SHA-256 完整性校验、manifest.json 解析、同版本防重校验与数据库状态管理；
+ * 1. Java 端负责升级包上传、基于 {@code manifest.json} 内嵌逐文件清单的 SHA-256 自动完整性校验、
+ *    同版本防重校验、状态机管控（含物理删除边界与超时自愈）与结果同步；
  * 2. 实际停服、备份、SQL 增量执行、替换产物、重启、健康探活与异常自动回滚，交由独立于 JVM 进程组的固定白名单脚本完成。
  * </p>
  */
@@ -60,15 +74,22 @@ public class SysUpgradeService {
     public static final String STATUS_FAILED = "FAILED";
     public static final String STATUS_AUTO_ROLLED_BACK = "AUTO_ROLLED_BACK";
     public static final String STATUS_ROLLED_BACK = "ROLLED_BACK";
+    public static final String STATUS_ROLLBACK_FAILED = "ROLLBACK_FAILED";
 
     private static final String UPGRADE_LOCK_KEY = "tpcm:upgrade:exec-lock";
+    private static final long UPGRADING_STALE_MINUTES = 15L;
     private static final int MAX_MANIFEST_BYTES = 1024 * 1024;
+    private static final int MAX_ARCHIVE_ENTRIES = 10_000;
+    private static final long MAX_UNCOMPRESSED_BYTES = 1536L * 1024 * 1024;
+    private static final int[] STARTUP_RESULT_DELAYS_SECONDS = {2, 5, 10, 20, 40};
     private static final Pattern SAFE_VERSION_PATTERN = Pattern.compile("^[0-9A-Za-z._-]{1,64}$");
 
     private final SysUpgradeRecordMapper upgradeMapper;
     private final SysConfigService configService;
     private final RedisUtils redisUtils;
     private final TransactionTemplate transactionTemplate;
+
+    private volatile ScheduledExecutorService startupSyncExecutor;
 
     @Value("${tpcm.upgrade.current-version:1.0.0.0}")
     private String fallbackVersion;
@@ -125,31 +146,96 @@ public class SysUpgradeService {
         }
     }
 
+    /**
+     * upgrade.sh 先拉起新进程再完成 wait_health 并写 .last_result，
+     * 因此在应用完全就绪后做短窗口退避探测，确保无需人工打开升级页面也能自动同步新版本号与释放锁。
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void onApplicationReady() {
+        if (startupSyncExecutor != null) {
+            return;
+        }
+        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "tpcm-upgrade-result-sync");
+            t.setDaemon(true);
+            return t;
+        });
+        this.startupSyncExecutor = executor;
+        AtomicInteger attempt = new AtomicInteger(0);
+        scheduleNextStartupSync(executor, attempt);
+    }
+
+    private void scheduleNextStartupSync(ScheduledExecutorService executor, AtomicInteger attempt) {
+        int idx = attempt.getAndIncrement();
+        if (idx >= STARTUP_RESULT_DELAYS_SECONDS.length || executor.isShutdown()) {
+            executor.shutdown();
+            return;
+        }
+        int delay = STARTUP_RESULT_DELAYS_SECONDS[idx];
+        executor.schedule(() -> {
+            try {
+                boolean consumed = syncLastScriptResultIfPresent();
+                if (consumed) {
+                    executor.shutdown();
+                    return;
+                }
+            } catch (Exception e) {
+                log.debug("启动后补扫升级结果异常: {}", e.getMessage());
+            }
+            if (attempt.get() >= STARTUP_RESULT_DELAYS_SECONDS.length) {
+                executor.shutdown();
+            } else {
+                scheduleNextStartupSync(executor, attempt);
+            }
+        }, delay, TimeUnit.SECONDS);
+    }
+
+    @PreDestroy
+    public void shutdownSyncScheduler() {
+        ScheduledExecutorService executor = this.startupSyncExecutor;
+        if (executor != null && !executor.isShutdown()) {
+            executor.shutdownNow();
+        }
+    }
+
     public String getCurrentVersion() {
         return configService.getValue(SysConfigService.KEY_APP_VERSION, fallbackVersion);
     }
 
     public UpgradeOverviewVO getOverview() {
-        syncLastScriptResultIfPresent();
+        return getOverview(null, null);
+    }
+
+    public UpgradeOverviewVO getOverview(String versionNo, String upgradeStatus) {
+        syncAndRecoverState();
         String currentVersion = getCurrentVersion();
-        List<SysUpgradeRecord> records = upgradeMapper.selectList(
+        List<SysUpgradeRecord> allRecords = upgradeMapper.selectList(
                 new LambdaQueryWrapper<SysUpgradeRecord>()
                         .orderByDesc(SysUpgradeRecord::getCreateTime)
                         .orderByDesc(SysUpgradeRecord::getId));
 
-        SysUpgradeRecord rollbackCandidate = records.stream()
-                .filter(r -> STATUS_SUCCESS.equals(r.getUpgradeStatus())
-                        && Integer.valueOf(1).equals(r.getRollbackAvailable())
-                        && r.getBackupDir() != null
-                        && !r.getBackupDir().isBlank())
+        SysUpgradeRecord rollbackCandidate = allRecords.stream()
+                .filter(r -> isRollbackCandidate(r, currentVersion))
                 .findFirst()
                 .orElse(null);
 
-        return new UpgradeOverviewVO(currentVersion, rollbackCandidate, records);
+        List<SysUpgradeRecord> filtered = allRecords.stream()
+                .filter(r -> versionNo == null || versionNo.isBlank()
+                        || (r.getVersionNo() != null && r.getVersionNo().toLowerCase(Locale.ROOT)
+                        .contains(versionNo.trim().toLowerCase(Locale.ROOT))))
+                .filter(r -> upgradeStatus == null || upgradeStatus.isBlank()
+                        || upgradeStatus.trim().equalsIgnoreCase(r.getUpgradeStatus()))
+                .toList();
+
+        return new UpgradeOverviewVO(currentVersion, rollbackCandidate, filtered);
     }
 
+    /**
+     * 上传标准升级包，自动解析 manifest.json 并逐文件强校验内嵌 SHA-256 清单。
+     */
     @Transactional(rollbackFor = Exception.class)
-    public SysUpgradeRecord uploadPackage(MultipartFile file, String expectedSha256) {
+    public SysUpgradeRecord uploadPackage(MultipartFile file) {
+        // 一、输入校验
         if (file == null || file.isEmpty()) {
             throw new BizException("请先选择要上传的升级包文件（.tar.gz 或 .zip）");
         }
@@ -175,30 +261,34 @@ public class SysUpgradeService {
         }
 
         try {
+            // 二、落盘并解析校验包内 manifest.json 与逐文件 SHA-256 清单
             file.transferTo(savedPath);
-            String actualSha256 = computeSha256Hex(savedPath);
-            if (expectedSha256 != null && !expectedSha256.isBlank()
-                    && !actualSha256.equalsIgnoreCase(expectedSha256.trim())) {
-                Files.deleteIfExists(savedPath);
-                throw new BizException("升级包 SHA-256 校验失败，文件可能已损坏或被篡改");
-            }
+            String packageSha256 = computeSha256Hex(savedPath);
 
-            ParsedPackageMeta meta = inspectArchive(savedPath, isTarGz);
+            ParsedPackageMeta meta = inspectAndVerifyArchive(savedPath, isTarGz);
+            if (!meta.manifestFound) {
+                throw new BizException("升级包内缺少 manifest.json 描述文件，请使用标准打包脚本生成升级包");
+            }
             if (meta.version == null || !SAFE_VERSION_PATTERN.matcher(meta.version).matches()) {
-                Files.deleteIfExists(savedPath);
                 throw new BizException("升级包 manifest.json 缺少合法版本号 (version)");
             }
             if (!meta.includesBackend && !meta.includesFrontend && !meta.includesSql) {
-                Files.deleteIfExists(savedPath);
                 throw new BizException("升级包内未检测到任何可升级产物（backend/tpcm-admin.jar、frontend/dist 或 sql/upgrade.sql）");
             }
 
+            // 三、业务前置条件：与当前运行版本防重 + 与待升级/执行中记录防重
             String currentVersion = getCurrentVersion();
             if (meta.version.equalsIgnoreCase(currentVersion)) {
-                Files.deleteIfExists(savedPath);
                 throw new BizException("升级包版本 [" + meta.version + "] 与当前运行版本相同，无需重复升级");
             }
+            long activeSameVerCount = upgradeMapper.selectCount(new LambdaQueryWrapper<SysUpgradeRecord>()
+                    .eq(SysUpgradeRecord::getVersionNo, meta.version)
+                    .in(SysUpgradeRecord::getUpgradeStatus, STATUS_READY, STATUS_UPGRADING));
+            if (activeSameVerCount > 0) {
+                throw new BizException("已存在相同版本 [" + meta.version + "] 的待升级或执行中记录，请勿重复上传");
+            }
 
+            // 四、核心写入
             SysUpgradeRecord record = new SysUpgradeRecord();
             record.setVersionNo(meta.version);
             record.setPreviousVersion(currentVersion);
@@ -206,14 +296,13 @@ public class SysUpgradeService {
             record.setPackagePath(savedPath.toString());
             record.setPackageSize(Files.size(savedPath));
             record.setChecksumAlg("SHA-256");
-            record.setChecksumValue(actualSha256);
+            record.setChecksumValue(packageSha256);
             record.setIncludesBackend(meta.includesBackend ? 1 : 0);
             record.setIncludesFrontend(meta.includesFrontend ? 1 : 0);
             record.setIncludesSql(meta.includesSql ? 1 : 0);
             record.setReleaseNotes(meta.releaseNotes);
             record.setUpgradeStatus(STATUS_READY);
             record.setRollbackAvailable(0);
-            record.setDeletedId(0L);
             upgradeMapper.insert(record);
             return record;
         } catch (BizException e) {
@@ -226,13 +315,17 @@ public class SysUpgradeService {
     }
 
     public void executeUpgrade(Long recordId) {
-        syncLastScriptResultIfPresent();
+        syncAndRecoverState();
         SysUpgradeRecord record = upgradeMapper.selectById(recordId);
         if (record == null) {
             throw new BizException("升级记录不存在");
         }
         if (!STATUS_READY.equals(record.getUpgradeStatus()) && !STATUS_FAILED.equals(record.getUpgradeStatus())) {
             throw new BizException("当前升级包状态为 [" + record.getUpgradeStatus() + "]，不允许重复执行");
+        }
+        String currentVer = getCurrentVersion();
+        if (record.getVersionNo() != null && record.getVersionNo().equalsIgnoreCase(currentVer)) {
+            throw new BizException("目标版本 [" + record.getVersionNo() + "] 已是当前运行版本，无需重复升级");
         }
         if (record.getPackagePath() == null || record.getPackagePath().isBlank()) {
             throw new BizException("升级包文件路径缺失，无法执行升级");
@@ -254,20 +347,20 @@ public class SysUpgradeService {
         String originalBackupDir = record.getBackupDir();
         boolean markedUpgrading = false;
         try {
-            // 执行前再次校验 SHA-256，防止文件落盘后被篡改
+            // 执行前再次校验整包 SHA-256，防止文件落盘后损坏或被篡改
             String actualSha256 = computeSha256Hex(pkgPath);
             if (!actualSha256.equalsIgnoreCase(record.getChecksumValue())) {
                 throw new BizException("升级包落盘校验失败（SHA-256 不匹配），已拒绝执行");
             }
 
             String targetBackupDir = Paths.get(backupDir, "upg_" + record.getId()).toAbsolutePath().normalize().toString();
-            String currentVer = getCurrentVersion();
             upgradeMapper.update(null, new LambdaUpdateWrapper<SysUpgradeRecord>()
                     .eq(SysUpgradeRecord::getId, record.getId())
                     .set(SysUpgradeRecord::getPreviousVersion, currentVer)
                     .set(SysUpgradeRecord::getBackupDir, targetBackupDir)
                     .set(SysUpgradeRecord::getUpgradeStatus, STATUS_UPGRADING)
                     .set(SysUpgradeRecord::getExecTime, LocalDateTime.now())
+                    .set(SysUpgradeRecord::getFinishTime, null)
                     .set(SysUpgradeRecord::getExecLog, "已提交升级指令，正在由独立运维脚本执行备份与替换..."));
             markedUpgrading = true;
 
@@ -280,7 +373,7 @@ public class SysUpgradeService {
             if (markedUpgrading) {
                 // 脚本拉起失败时立即回滚 UPGRADING 状态，避免记录永久卡死无法重试或删除
                 revertUpgradingStatus(record.getId(), originalStatus, originalPrevVersion, originalBackupDir,
-                        "触发升级脚本失败: " + e.getMessage());
+                        record.getRollbackAvailable(), "触发升级脚本失败: " + e.getMessage());
             }
             redisUtils.delete(UPGRADE_LOCK_KEY);
             throw (e instanceof BizException be) ? be : new BizException("触发升级脚本失败: " + e.getMessage());
@@ -288,13 +381,18 @@ public class SysUpgradeService {
     }
 
     public void rollbackUpgrade(Long recordId) {
-        syncLastScriptResultIfPresent();
+        syncAndRecoverState();
         SysUpgradeRecord record = upgradeMapper.selectById(recordId);
         if (record == null) {
             throw new BizException("升级记录不存在");
         }
-        if (!STATUS_SUCCESS.equals(record.getUpgradeStatus()) || !Integer.valueOf(1).equals(record.getRollbackAvailable())) {
-            throw new BizException("仅允许对最近一次成功升级执行一次回退（该版本不可回退或已回退过）");
+        String currentVersion = getCurrentVersion();
+        boolean statusAllowed = STATUS_ROLLBACK_FAILED.equals(record.getUpgradeStatus())
+                || (STATUS_SUCCESS.equals(record.getUpgradeStatus())
+                && record.getVersionNo() != null
+                && record.getVersionNo().equalsIgnoreCase(currentVersion));
+        if (!statusAllowed || !Integer.valueOf(1).equals(record.getRollbackAvailable())) {
+            throw new BizException("仅允许对最近一次与当前运行版本一致的成功升级（或回退失败的同版本记录）执行回退");
         }
         if (record.getBackupDir() == null || !Files.isDirectory(Paths.get(record.getBackupDir()))) {
             throw new BizException("对应的备份快照目录不存在，无法执行回退: " + record.getBackupDir());
@@ -315,6 +413,8 @@ public class SysUpgradeService {
             upgradeMapper.update(null, new LambdaUpdateWrapper<SysUpgradeRecord>()
                     .eq(SysUpgradeRecord::getId, record.getId())
                     .set(SysUpgradeRecord::getUpgradeStatus, STATUS_UPGRADING)
+                    .set(SysUpgradeRecord::getExecTime, LocalDateTime.now())
+                    .set(SysUpgradeRecord::getFinishTime, null)
                     .set(SysUpgradeRecord::getExecLog, "已提交回退指令，正在恢复上一版本备份并重启服务..."));
             markedUpgrading = true;
 
@@ -325,7 +425,7 @@ public class SysUpgradeService {
         } catch (Exception e) {
             if (markedUpgrading) {
                 revertUpgradingStatus(record.getId(), originalStatus, originalPrevVersion, originalBackupDir,
-                        "触发回退脚本失败: " + e.getMessage());
+                        record.getRollbackAvailable(), "触发回退脚本失败: " + e.getMessage());
             }
             redisUtils.delete(UPGRADE_LOCK_KEY);
             throw (e instanceof BizException be) ? be : new BizException("触发回退脚本失败: " + e.getMessage());
@@ -333,7 +433,7 @@ public class SysUpgradeService {
     }
 
     public String getUpgradeLog(Long recordId) {
-        syncLastScriptResultIfPresent();
+        syncAndRecoverState();
         SysUpgradeRecord record = upgradeMapper.selectById(recordId);
         if (record == null) {
             throw new BizException("升级记录不存在");
@@ -351,43 +451,57 @@ public class SysUpgradeService {
         return record.getExecLog() == null ? "暂无执行日志" : record.getExecLog();
     }
 
+    /**
+     * 物理删除升级记录（白名单：仅允许删除 READY 与 FAILED）。
+     * 事务提交后同步清理服务端落盘升级包文件与对应执行日志文件。
+     */
     @Transactional(rollbackFor = Exception.class)
     public void deleteRecord(Long recordId) {
-        syncLastScriptResultIfPresent();
+        syncAndRecoverState();
         SysUpgradeRecord record = upgradeMapper.selectById(recordId);
         if (record == null) {
             return;
         }
-        if (STATUS_UPGRADING.equals(record.getUpgradeStatus())) {
-            throw new BizException("正在升级中的记录不允许删除");
+        String status = record.getUpgradeStatus();
+        if (!STATUS_READY.equals(status) && !STATUS_FAILED.equals(status)) {
+            throw new BizException("仅允许删除待升级或升级失败的记录，历史升级与回退履历受审计保护不可删除");
         }
-        if (STATUS_SUCCESS.equals(record.getUpgradeStatus()) && Integer.valueOf(1).equals(record.getRollbackAvailable())) {
-            throw new BizException("当前可回退的最新版本记录不允许删除");
-        }
+        AuditContext.setSummary("删除升级包记录 V" + record.getVersionNo() + "（ID=" + recordId + ", 状态=" + status + "）");
         upgradeMapper.deleteById(recordId);
         String packagePath = record.getPackagePath();
-        if (packagePath != null && !packagePath.isBlank()) {
-            // 物理文件清理延后至数据库事务提交后执行，避免事务回滚时丢失升级包文件
-            TransactionUtils.afterCommit(() -> deleteQuietly(Paths.get(packagePath)));
-        }
+        Path logPath = Paths.get(storageDir, "upgrade_" + recordId + ".log");
+        // 物理文件清理延后至数据库事务提交后执行，避免事务回滚时丢失升级包文件
+        TransactionUtils.afterCommit(() -> {
+            if (packagePath != null && !packagePath.isBlank()) {
+                deleteQuietly(Paths.get(packagePath));
+            }
+            deleteQuietly(logPath);
+        });
+    }
+
+    private void syncAndRecoverState() {
+        syncLastScriptResultIfPresent();
+        recoverStaleUpgradingRecords();
     }
 
     /**
-     * 同步独立运维脚本写回的执行结果文件，更新数据库记录状态与当前系统版本号
+     * 同步独立运维脚本写回的执行结果文件，更新数据库记录状态与当前系统版本号。
+     *
+     * @return 是否成功消费并删除了 .last_result 文件
      */
-    public synchronized void syncLastScriptResultIfPresent() {
+    public synchronized boolean syncLastScriptResultIfPresent() {
         Path resultFile = Paths.get(storageDir, ".last_result");
         if (!Files.exists(resultFile)) {
-            return;
+            return false;
         }
         try {
             String raw = Files.readString(resultFile, StandardCharsets.UTF_8).trim();
             if (raw.isEmpty()) {
-                return;
+                return false;
             }
             Map<String, Object> data = JsonUtils.parseMap(raw);
             if (data == null || data.get("recordId") == null || data.get("status") == null) {
-                return;
+                return false;
             }
             Long recordId = Long.parseLong(String.valueOf(data.get("recordId")));
             String status = String.valueOf(data.get("status"));
@@ -425,6 +539,16 @@ public class SysUpgradeService {
                     if (targetVersion != null && !targetVersion.isBlank()) {
                         configService.updateAppVersion(targetVersion);
                     }
+                } else if (STATUS_ROLLBACK_FAILED.equals(status)) {
+                    SysUpgradeRecord existing = upgradeMapper.selectById(recordId);
+                    int keepRollback = (existing != null && existing.getBackupDir() != null
+                            && Files.isDirectory(Paths.get(existing.getBackupDir()))) ? 1 : 0;
+                    upgradeMapper.update(null, new LambdaUpdateWrapper<SysUpgradeRecord>()
+                            .eq(SysUpgradeRecord::getId, recordId)
+                            .set(SysUpgradeRecord::getUpgradeStatus, STATUS_ROLLBACK_FAILED)
+                            .set(SysUpgradeRecord::getRollbackAvailable, keepRollback)
+                            .set(SysUpgradeRecord::getExecLog, finalLog)
+                            .set(SysUpgradeRecord::getFinishTime, LocalDateTime.now()));
                 } else {
                     upgradeMapper.update(null, new LambdaUpdateWrapper<SysUpgradeRecord>()
                             .eq(SysUpgradeRecord::getId, recordId)
@@ -441,9 +565,68 @@ public class SysUpgradeService {
             }
             Files.deleteIfExists(resultFile);
             redisUtils.delete(UPGRADE_LOCK_KEY);
+            return true;
         } catch (Exception e) {
             log.warn("解析升级结果文件失败: {}", e.getMessage());
+            return false;
         }
+    }
+
+    /**
+     * 超时自愈：仅当 .last_result 不存在且 Redis 执行锁已失效时，将长期卡死在 UPGRADING 的记录收敛为失败态，
+     * 防止因脚本被 kill -9 或宿主机断电导致升级页面永久锁定。
+     */
+    void recoverStaleUpgradingRecords() {
+        Path resultFile = Paths.get(storageDir, ".last_result");
+        if (Files.exists(resultFile)) {
+            return;
+        }
+        if (redisUtils.getString(UPGRADE_LOCK_KEY) != null) {
+            return;
+        }
+        LocalDateTime threshold = LocalDateTime.now().minusMinutes(UPGRADING_STALE_MINUTES);
+        List<SysUpgradeRecord> staleList = upgradeMapper.selectList(new LambdaQueryWrapper<SysUpgradeRecord>()
+                .eq(SysUpgradeRecord::getUpgradeStatus, STATUS_UPGRADING)
+                .lt(SysUpgradeRecord::getExecTime, threshold));
+        if (staleList == null || staleList.isEmpty()) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        for (SysUpgradeRecord record : staleList) {
+            boolean wasRollback = Integer.valueOf(1).equals(record.getRollbackAvailable());
+            String recoveredStatus = wasRollback ? STATUS_ROLLBACK_FAILED : STATUS_FAILED;
+            String oldLog = record.getExecLog() == null ? "" : record.getExecLog();
+            String notice = (oldLog.isEmpty() ? "" : oldLog + "\n")
+                    + "[系统自愈] 任务执行超过 " + UPGRADING_STALE_MINUTES
+                    + " 分钟且执行锁已失效、未收到脚本结果，已自动收敛为 " + recoveredStatus + "，请检查升级日志与服务状态。";
+            if (notice.length() > 8000) {
+                notice = notice.substring(notice.length() - 8000);
+            }
+            upgradeMapper.update(null, new LambdaUpdateWrapper<SysUpgradeRecord>()
+                    .eq(SysUpgradeRecord::getId, record.getId())
+                    .eq(SysUpgradeRecord::getUpgradeStatus, STATUS_UPGRADING)
+                    .set(SysUpgradeRecord::getUpgradeStatus, recoveredStatus)
+                    .set(SysUpgradeRecord::getExecLog, notice)
+                    .set(SysUpgradeRecord::getFinishTime, now));
+            log.warn("检测到卡死的 UPGRADING 升级记录 [id={}, version={}]，已自动收敛为 {}",
+                    record.getId(), record.getVersionNo(), recoveredStatus);
+        }
+    }
+
+    private boolean isRollbackCandidate(SysUpgradeRecord record, String currentVersion) {
+        if (record == null || !Integer.valueOf(1).equals(record.getRollbackAvailable())) {
+            return false;
+        }
+        if (record.getBackupDir() == null || record.getBackupDir().isBlank()
+                || !Files.isDirectory(Paths.get(record.getBackupDir()))) {
+            return false;
+        }
+        if (STATUS_ROLLBACK_FAILED.equals(record.getUpgradeStatus())) {
+            return true;
+        }
+        return STATUS_SUCCESS.equals(record.getUpgradeStatus())
+                && record.getVersionNo() != null
+                && record.getVersionNo().equalsIgnoreCase(currentVersion);
     }
 
     /**
@@ -509,30 +692,225 @@ public class SysUpgradeService {
         }
     }
 
-    private ParsedPackageMeta inspectArchive(Path archivePath, boolean isTarGz) throws IOException {
+    private ParsedPackageMeta inspectAndVerifyArchive(Path archivePath, boolean isTarGz) throws Exception {
+        ArchiveScanResult scan = isTarGz ? scanTarGz(archivePath) : scanZip(archivePath);
+        if (scan.manifestJson == null) {
+            return new ParsedPackageMeta();
+        }
+        ParsedPackageMeta meta = parseManifest(scan.manifestJson);
+        meta.manifestFound = true;
+
+        // 归一化相对路径：兼容根级 manifest.json 与单层顶层目录 <top>/manifest.json 两种打包结构
+        String rootPrefix = scan.manifestPrefix;
+        Map<String, String> actualFiles = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : scan.rawFileHashes.entrySet()) {
+            String normalizedPath = stripRootPrefix(entry.getKey(), rootPrefix);
+            actualFiles.put(normalizedPath, entry.getValue());
+            detectArtifactEntry(normalizedPath, meta);
+        }
+
+        verifyManifestChecksums(meta, actualFiles);
+        return meta;
+    }
+
+    /**
+     * 使用 Apache Commons Compress 解析 tar.gz（原生兼容 POSIX / GNU LongLink / PAX 扩展头）。
+     */
+    private ArchiveScanResult scanTarGz(Path tarGzPath) throws Exception {
+        ArchiveScanResult scan = new ArchiveScanResult();
+        int entryCount = 0;
+        long totalBytes = 0L;
+        try (InputStream fis = new BufferedInputStream(Files.newInputStream(tarGzPath));
+             GZIPInputStream gis = new GZIPInputStream(fis);
+             TarArchiveInputStream tis = new TarArchiveInputStream(gis)) {
+            TarArchiveEntry entry;
+            while ((entry = tis.getNextEntry()) != null) {
+                if (++entryCount > MAX_ARCHIVE_ENTRIES) {
+                    throw new BizException("升级包条目数量超过安全上限 (" + MAX_ARCHIVE_ENTRIES + ")");
+                }
+                if (entry.isSymbolicLink() || entry.isLink()) {
+                    throw new BizException("升级包内禁止包含软链接或硬链接条目: " + entry.getName());
+                }
+                String name = normalizeAndValidateEntryName(entry.getName());
+                if (entry.isDirectory() || name.isEmpty()) {
+                    continue;
+                }
+                if (isManifestEntry(name)) {
+                    String json = readBoundedUtf8(tis, MAX_MANIFEST_BYTES);
+                    totalBytes += json.getBytes(StandardCharsets.UTF_8).length;
+                    ensureWithinSizeLimit(totalBytes);
+                    setManifest(scan, name, json);
+                } else if (entry.isFile()) {
+                    HashAndSize hs = digestStream(tis, totalBytes);
+                    totalBytes = hs.totalBytesAfter;
+                    scan.rawFileHashes.put(name, hs.sha256Hex);
+                }
+            }
+        }
+        return scan;
+    }
+
+    private ArchiveScanResult scanZip(Path zipPath) throws Exception {
+        ArchiveScanResult scan = new ArchiveScanResult();
+        int entryCount = 0;
+        long totalBytes = 0L;
+        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(Files.newInputStream(zipPath)))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (++entryCount > MAX_ARCHIVE_ENTRIES) {
+                    throw new BizException("升级包条目数量超过安全上限 (" + MAX_ARCHIVE_ENTRIES + ")");
+                }
+                String name = normalizeAndValidateEntryName(entry.getName());
+                if (entry.isDirectory() || name.isEmpty()) {
+                    continue;
+                }
+                if (isManifestEntry(name)) {
+                    String json = readBoundedUtf8(zis, MAX_MANIFEST_BYTES);
+                    totalBytes += json.getBytes(StandardCharsets.UTF_8).length;
+                    ensureWithinSizeLimit(totalBytes);
+                    setManifest(scan, name, json);
+                } else {
+                    HashAndSize hs = digestStream(zis, totalBytes);
+                    totalBytes = hs.totalBytesAfter;
+                    scan.rawFileHashes.put(name, hs.sha256Hex);
+                }
+            }
+        }
+        return scan;
+    }
+
+    private void verifyManifestChecksums(ParsedPackageMeta meta, Map<String, String> actualFiles) {
+        if (meta.checksumAlg != null && !meta.checksumAlg.isBlank()
+                && !"SHA-256".equalsIgnoreCase(meta.checksumAlg.trim())) {
+            throw new BizException("不支持的清单校验算法 [" + meta.checksumAlg + "]，当前仅支持 SHA-256");
+        }
+        if (meta.manifestFiles.isEmpty()) {
+            throw new BizException("升级包 manifest.json 缺少 files 文件校验清单，请使用标准打包脚本重新打包");
+        }
+
+        Set<String> declaredPaths = new LinkedHashSet<>();
+        for (Map.Entry<String, String> entry : meta.manifestFiles.entrySet()) {
+            String relPath = normalizeAndValidateEntryName(entry.getKey());
+            String expectedHash = entry.getValue() == null ? "" : entry.getValue().trim();
+            if (relPath.isEmpty() || expectedHash.isEmpty()) {
+                throw new BizException("升级包 manifest.json 中 files 清单存在空路径或空摘要值");
+            }
+            declaredPaths.add(relPath);
+            String actualHash = actualFiles.get(relPath);
+            if (actualHash == null) {
+                throw new BizException("升级包校验失败：清单声明的文件缺失 [" + relPath + "]");
+            }
+            if (!actualHash.equalsIgnoreCase(expectedHash)) {
+                throw new BizException("升级包校验失败：文件摘要不匹配 [" + relPath + "]，文件可能已损坏或被篡改");
+            }
+        }
+
+        // 反向检查关键升级产物，防止夹带未在清单中登记的 JAR / 前端产物 / SQL 脚本
+        for (String actualPath : actualFiles.keySet()) {
+            if (isCriticalArtifactFile(actualPath) && !declaredPaths.contains(actualPath)) {
+                throw new BizException("升级包校验失败：检测到未在 manifest.json 登记的产物文件 [" + actualPath + "]");
+            }
+        }
+    }
+
+    private boolean isCriticalArtifactFile(String path) {
+        return path.equals("backend/tpcm-admin.jar")
+                || path.startsWith("frontend/dist/")
+                || path.equals("sql/upgrade.sql");
+    }
+
+    private void detectArtifactEntry(String name, ParsedPackageMeta meta) {
+        if (name.equals("backend/tpcm-admin.jar")) {
+            meta.includesBackend = true;
+        } else if (name.startsWith("frontend/dist/")) {
+            meta.includesFrontend = true;
+        } else if (name.equals("sql/upgrade.sql")) {
+            meta.includesSql = true;
+        }
+    }
+
+    private ParsedPackageMeta parseManifest(String json) {
         ParsedPackageMeta meta = new ParsedPackageMeta();
-        if (isTarGz) {
-            inspectTarGz(archivePath, meta);
-        } else {
-            inspectZip(archivePath, meta);
+        Map<String, Object> map = JsonUtils.parseMap(json);
+        if (map == null) {
+            throw new BizException("升级包 manifest.json 格式非法");
+        }
+        if (map.get("version") != null) {
+            meta.version = String.valueOf(map.get("version")).trim();
+        }
+        if (map.get("releaseNotes") != null) {
+            meta.releaseNotes = String.valueOf(map.get("releaseNotes")).trim();
+        }
+        if (map.get("checksumAlg") != null) {
+            meta.checksumAlg = String.valueOf(map.get("checksumAlg")).trim();
+        }
+        Object filesObj = map.get("files");
+        if (filesObj instanceof Map<?, ?> rawMap) {
+            for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null) {
+                    meta.manifestFiles.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
+                }
+            }
         }
         return meta;
     }
 
-    private void inspectZip(Path zipPath, ParsedPackageMeta meta) throws IOException {
-        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(Files.newInputStream(zipPath)))) {
-            ZipEntry entry;
-            while ((entry = zis.getNextEntry()) != null) {
-                String name = normalizeEntryName(entry.getName());
-                if (name.contains("..")) {
-                    throw new BizException("检测到非法路径穿越条目: " + entry.getName());
-                }
-                detectArtifactEntry(name, meta);
-                if (!entry.isDirectory() && ("manifest.json".equals(name) || name.endsWith("/manifest.json"))) {
-                    String json = readBoundedUtf8(zis, MAX_MANIFEST_BYTES);
-                    applyManifestJson(json, meta);
-                }
+    private boolean isManifestEntry(String normalizedName) {
+        return "manifest.json".equals(normalizedName)
+                || (normalizedName.endsWith("/manifest.json") && normalizedName.indexOf('/') == normalizedName.lastIndexOf('/'));
+    }
+
+    private void setManifest(ArchiveScanResult scan, String normalizedName, String json) {
+        if (scan.manifestJson != null) {
+            throw new BizException("升级包内存在多个 manifest.json 文件，结构非法");
+        }
+        scan.manifestJson = json;
+        int slash = normalizedName.lastIndexOf('/');
+        scan.manifestPrefix = slash >= 0 ? normalizedName.substring(0, slash + 1) : "";
+    }
+
+    private String stripRootPrefix(String path, String rootPrefix) {
+        if (rootPrefix != null && !rootPrefix.isEmpty() && path.startsWith(rootPrefix)) {
+            return path.substring(rootPrefix.length());
+        }
+        return path;
+    }
+
+    private String normalizeAndValidateEntryName(String raw) {
+        String s = raw == null ? "" : raw.replace('\\', '/').trim();
+        while (s.startsWith("./")) {
+            s = s.substring(2);
+        }
+        while (s.startsWith("/")) {
+            s = s.substring(1);
+        }
+        while (s.endsWith("/")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        for (String segment : s.split("/")) {
+            if ("..".equals(segment)) {
+                throw new BizException("检测到非法路径穿越条目: " + raw);
             }
+        }
+        return s;
+    }
+
+    private HashAndSize digestStream(InputStream in, long currentTotalBytes) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[8192];
+        long total = currentTotalBytes;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            ensureWithinSizeLimit(total);
+            digest.update(buf, 0, n);
+        }
+        return new HashAndSize(HexFormat.of().formatHex(digest.digest()), total);
+    }
+
+    private void ensureWithinSizeLimit(long totalBytes) {
+        if (totalBytes > MAX_UNCOMPRESSED_BYTES) {
+            throw new BizException("升级包解压后体积超过安全上限 (1.5GB)");
         }
     }
 
@@ -552,13 +930,19 @@ public class SysUpgradeService {
     }
 
     private void revertUpgradingStatus(
-            Long recordId, String originalStatus, String originalPrevVersion, String originalBackupDir, String reason) {
+            Long recordId,
+            String originalStatus,
+            String originalPrevVersion,
+            String originalBackupDir,
+            Integer originalRollbackAvailable,
+            String reason) {
         try {
             upgradeMapper.update(null, new LambdaUpdateWrapper<SysUpgradeRecord>()
                     .eq(SysUpgradeRecord::getId, recordId)
                     .set(SysUpgradeRecord::getUpgradeStatus, originalStatus)
                     .set(SysUpgradeRecord::getPreviousVersion, originalPrevVersion)
                     .set(SysUpgradeRecord::getBackupDir, originalBackupDir)
+                    .set(SysUpgradeRecord::getRollbackAvailable, originalRollbackAvailable)
                     .set(SysUpgradeRecord::getExecLog, reason));
         } catch (Exception revertEx) {
             log.error("回滚升级记录状态失败 [recordId={}]: {}", recordId, revertEx.getMessage());
@@ -575,139 +959,21 @@ public class SysUpgradeService {
         }
     }
 
-    /**
-     * 轻量纯 JDK 解析 POSIX tar.gz（零额外第三方压缩库依赖，防御路径穿越）
-     */
-    private void inspectTarGz(Path tarGzPath, ParsedPackageMeta meta) throws IOException {
-        try (InputStream fis = new BufferedInputStream(Files.newInputStream(tarGzPath));
-             GZIPInputStream gis = new GZIPInputStream(fis)) {
-            byte[] header = new byte[512];
-            while (readFully(gis, header) == 512) {
-                if (isAllZero(header)) {
-                    break;
-                }
-                String rawName = readTarString(header, 0, 100);
-                String prefix = readTarString(header, 345, 155);
-                String fullName = prefix.isEmpty() ? rawName : (prefix + "/" + rawName);
-                long size = parseTarOctal(header, 124, 12);
-                byte typeFlag = header[156];
-
-                String name = normalizeEntryName(fullName);
-                if (name.contains("..")) {
-                    throw new BizException("检测到非法路径穿越条目: " + fullName);
-                }
-                detectArtifactEntry(name, meta);
-
-                boolean isManifest = (typeFlag == 0 || typeFlag == '0')
-                        && ("manifest.json".equals(name) || name.endsWith("/manifest.json"))
-                        && size > 0 && size <= 1024 * 1024;
-                if (isManifest) {
-                    byte[] content = new byte[(int) size];
-                    if (readFully(gis, content) != size) {
-                        throw new BizException("读取 manifest.json 内容不完整");
-                    }
-                    applyManifestJson(new String(content, StandardCharsets.UTF_8), meta);
-                } else if (size > 0) {
-                    skipFully(gis, size);
-                }
-
-                long remainder = size % 512;
-                if (remainder != 0) {
-                    skipFully(gis, 512 - remainder);
-                }
-            }
-        }
+    private static class ArchiveScanResult {
+        String manifestJson;
+        String manifestPrefix = "";
+        final Map<String, String> rawFileHashes = new LinkedHashMap<>();
     }
 
-    private void detectArtifactEntry(String name, ParsedPackageMeta meta) {
-        if (name.equals("backend/tpcm-admin.jar") || name.endsWith("/backend/tpcm-admin.jar")) {
-            meta.includesBackend = true;
-        }
-        if (name.startsWith("frontend/dist/") || name.contains("/frontend/dist/")) {
-            meta.includesFrontend = true;
-        }
-        if (name.equals("sql/upgrade.sql") || name.endsWith("/sql/upgrade.sql")) {
-            meta.includesSql = true;
-        }
-    }
-
-    private void applyManifestJson(String json, ParsedPackageMeta meta) {
-        Map<String, Object> map = JsonUtils.parseMap(json);
-        if (map == null) {
-            return;
-        }
-        if (map.get("version") != null) {
-            meta.version = String.valueOf(map.get("version")).trim();
-        }
-        if (map.get("releaseNotes") != null) {
-            meta.releaseNotes = String.valueOf(map.get("releaseNotes")).trim();
-        }
-    }
-
-    private String normalizeEntryName(String raw) {
-        String s = raw == null ? "" : raw.replace('\\', '/').trim();
-        while (s.startsWith("./")) {
-            s = s.substring(2);
-        }
-        while (s.startsWith("/")) {
-            s = s.substring(1);
-        }
-        return s;
-    }
-
-    private int readFully(InputStream in, byte[] buf) throws IOException {
-        int off = 0;
-        while (off < buf.length) {
-            int n = in.read(buf, off, buf.length - off);
-            if (n < 0) {
-                break;
-            }
-            off += n;
-        }
-        return off;
-    }
-
-    private void skipFully(InputStream in, long bytes) throws IOException {
-        long remaining = bytes;
-        byte[] skipBuf = new byte[4096];
-        while (remaining > 0) {
-            int n = in.read(skipBuf, 0, (int) Math.min(skipBuf.length, remaining));
-            if (n < 0) {
-                break;
-            }
-            remaining -= n;
-        }
-    }
-
-    private boolean isAllZero(byte[] buf) {
-        for (byte b : buf) {
-            if (b != 0) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private String readTarString(byte[] buf, int offset, int length) {
-        int end = offset;
-        int limit = offset + length;
-        while (end < limit && buf[end] != 0) {
-            end++;
-        }
-        return new String(buf, offset, end - offset, StandardCharsets.UTF_8).trim();
-    }
-
-    private long parseTarOctal(byte[] buf, int offset, int length) {
-        String s = readTarString(buf, offset, length);
-        if (s.isEmpty()) {
-            return 0L;
-        }
-        return Long.parseLong(s, 8);
+    private record HashAndSize(String sha256Hex, long totalBytesAfter) {
     }
 
     private static class ParsedPackageMeta {
+        boolean manifestFound;
         String version;
         String releaseNotes = "";
+        String checksumAlg = "SHA-256";
+        final Map<String, String> manifestFiles = new LinkedHashMap<>();
         boolean includesBackend;
         boolean includesFrontend;
         boolean includesSql;

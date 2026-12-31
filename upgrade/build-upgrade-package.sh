@@ -18,6 +18,23 @@ INCLUDE_BACKEND=0
 INCLUDE_FRONTEND=0
 SQL_FILE=""
 
+sha256_file() {
+  local target="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${target}" | awk '{print $1}'
+  else
+    shasum -a 256 "${target}" | awk '{print $1}'
+  fi
+}
+
+json_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk '{
+    if (NR > 1) printf "\\n";
+    sub(/\r$/, "");
+    printf "%s", $0
+  }'
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --version)  VERSION="${2:-}"; shift 2 ;;
@@ -36,6 +53,11 @@ done
 
 if [[ -z "${VERSION}" ]]; then
   echo "[ERROR] 必须指定版本号，例如: --version 1.0.1.0"
+  exit 1
+fi
+
+if [[ ! "${VERSION}" =~ ^[0-9A-Za-z._-]{1,64}$ ]]; then
+  echo "[ERROR] 非法版本号 [${VERSION}]，仅支持字母、数字、点、下划线与连字符"
   exit 1
 fi
 
@@ -81,31 +103,49 @@ if [[ -n "${SQL_FILE}" ]]; then
 fi
 
 BUILD_TIME="$(date '+%Y-%m-%d %H:%M:%S')"
-ESCAPED_NOTES="$(printf '%s' "${NOTES}" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+ESCAPED_NOTES="$(json_escape "${NOTES}")"
+
+FILES_JSON=""
+FILE_COUNT=0
+while IFS= read -r rel_path; do
+  [[ -z "${rel_path}" ]] && continue
+  file_hash="$(sha256_file "${STAGE_DIR}/${rel_path}")"
+  escaped_path="$(json_escape "${rel_path}")"
+  if [[ "${FILE_COUNT}" -gt 0 ]]; then
+    FILES_JSON+=$',\n'
+  fi
+  FILES_JSON+="    \"${escaped_path}\": \"${file_hash}\""
+  FILE_COUNT=$((FILE_COUNT + 1))
+done < <(cd "${STAGE_DIR}" && find . -type f ! -name 'manifest.json' | sed 's|^\./||' | LC_ALL=C sort)
+
+if [[ "${FILE_COUNT}" -eq 0 ]]; then
+  echo "[ERROR] 暂存目录内未收集到任何升级产物文件"
+  exit 1
+fi
 
 cat > "${STAGE_DIR}/manifest.json" <<EOF
 {
   "version": "${VERSION}",
   "releaseNotes": "${ESCAPED_NOTES}",
   "buildTime": "${BUILD_TIME}",
-  "checksumAlg": "SHA-256"
+  "checksumAlg": "SHA-256",
+  "files": {
+${FILES_JSON}
+  }
 }
 EOF
+echo "[INFO] 已生成 manifest.json 逐文件 SHA-256 校验清单（共 ${FILE_COUNT} 个文件）"
 
 PKG_FILE="${OUT_DIR}/tpcm-upgrade-${VERSION}.tar.gz"
 COPYFILE_DISABLE=1 tar -czf "${PKG_FILE}" -C "${STAGE_DIR}" .
 
-if command -v sha256sum >/dev/null 2>&1; then
-  SHA256="$(sha256sum "${PKG_FILE}" | awk '{print $1}')"
-else
-  SHA256="$(shasum -a 256 "${PKG_FILE}" | awk '{print $1}')"
-fi
-
+SHA256="$(sha256_file "${PKG_FILE}")"
 echo "${SHA256}  tpcm-upgrade-${VERSION}.tar.gz" > "${PKG_FILE}.sha256.txt"
 
 echo "============================================================"
 echo "  升级包打包完成！"
 echo "  输出目录 : ${OUT_DIR}"
 echo "  升级包   : ${PKG_FILE}"
-echo "  SHA-256  : ${SHA256}"
+echo "  清单文件 : ${FILE_COUNT} 个产物文件已内嵌 SHA-256"
+echo "  整包SHA  : ${SHA256}"
 echo "============================================================"

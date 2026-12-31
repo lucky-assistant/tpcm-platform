@@ -18,14 +18,16 @@ upgrade/
 
 ```text
 tpcm-upgrade-1.0.1.0.tar.gz
-├── manifest.json                 # 【必填】版本元数据（version, releaseNotes, buildTime, checksumAlg）
+├── manifest.json                 # 【必填】版本元数据与逐文件 SHA-256 清单（version, releaseNotes, buildTime, checksumAlg, files）
 ├── backend/
 │   └── tpcm-admin.jar            # 【可选】后端 FatJAR（由 tpcm-backend 执行 mvn package 生成）
 ├── frontend/
 │   └── dist/                     # 【可选】前端静态产物（由 tpcm-frontend 执行 pnpm run build 生成）
 └── sql/
-    └── upgrade.sql               # 【可选】幂等增量 SQL
+    └── upgrade.sql               # 【可选】幂等增量 SQL（执行前强制 pg_dump，遵循跨库无 DB 时间函数规范）
 ```
+
+> **校验说明**：`build-upgrade-package.sh` 会自动计算全部产物文件的 SHA-256 写入 `manifest.json.files`；Web 后台上传时无需人工填写摘要，服务端自动逐文件强校验并在执行升级前复核整包摘要。包外 `.sha256.txt` 仅供 SSH 线下核对。
 
 ## 完整打包流程
 

@@ -1,6 +1,5 @@
 package com.acjs.tpcm.system.domain.entity;
 
-import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.acjs.tpcm.framework.orm.BaseEntity;
 
@@ -45,7 +44,7 @@ public class SysUpgradeRecord extends BaseEntity {
     /** 版本变更说明 */
     private String releaseNotes;
 
-    /** 升级执行状态（READY / UPGRADING / SUCCESS / FAILED / AUTO_ROLLED_BACK / ROLLED_BACK） */
+    /** 升级执行状态（READY / UPGRADING / SUCCESS / FAILED / AUTO_ROLLED_BACK / ROLLED_BACK / ROLLBACK_FAILED） */
     private String upgradeStatus;
 
     /** 升级前备份快照目录路径 */
@@ -62,10 +61,6 @@ public class SysUpgradeRecord extends BaseEntity {
 
     /** 升级或回退完成时间 */
     private LocalDateTime finishTime;
-
-    /** 逻辑删除标识（0-未删除，删除时写入自身主键 ID） */
-    @TableLogic(value = "0", delval = "id")
-    private Long deletedId;
 
     public String getVersionNo() {
         return versionNo;
@@ -201,13 +196,5 @@ public class SysUpgradeRecord extends BaseEntity {
 
     public void setFinishTime(LocalDateTime finishTime) {
         this.finishTime = finishTime;
-    }
-
-    public Long getDeletedId() {
-        return deletedId;
-    }
-
-    public void setDeletedId(Long deletedId) {
-        this.deletedId = deletedId;
     }
 }
