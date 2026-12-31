@@ -274,21 +274,28 @@ X-Signature = HMAC_SM3_HEX(AppSecret, CanonicalString)
 | | `POST /tpcm/system/users/{id}/unlock` | `sys:user:unlock` | 一键解除密码连续错误锁定 |
 | | `POST /tpcm/system/users/{id}/kick` | `sys:user:kick` | 强制踢出在线会话并推送 SSE 下线弹窗 |
 | | `GET /tpcm/system/users/export` | `sys:user:export` | FastExcel 流式导出用户列表 |
-| **角色与权限树** | `GET /tpcm/system/roles/list` & `/enabled` | `sys:role:view` / `sys:user:*` | 查询当前操作者可见角色列表及可分配启用角色下拉项 |
+| **角色管理** | `GET /tpcm/system/roles/list` & `/enabled` | `sys:role:view` / `sys:user:*` | 查询当前操作者可见角色列表（`/list` 支持 `keyword` / `statusFlag` 筛选）及可分配启用角色下拉项 |
 | | `POST / PUT / DELETE /tpcm/system/roles` | `sys:role:create/update/delete` | 新增、编辑、删除角色（`super_admin` 不可改，内置角色仅超管可维护属性） |
 | | `GET /tpcm/system/roles/perm-tree` | `sys:role:view` | 获取当前操作者可见的三级标准权限资源树 |
 | | `GET /tpcm/system/roles/{roleId}/perm-ids` & `/dept-ids` | `sys:role:view` | 查询指定角色已勾选权限 ID 与自定义部门 ID（防越权探测） |
 | | `PUT / POST /tpcm/system/roles/grant-perms` | `sys:role:grant` | 保存角色三级权限树授权并在提交后踢出受影响在线会话 |
-| **菜单与权限** | `GET /tpcm/system/menus/tree` | `sys:menu:view` | 查询管理端菜单与按钮权限树（前端页面路由 `/system/menu`，非超管收敛至自身子树） |
+| **菜单管理** | `GET /tpcm/system/menus/tree` | `sys:menu:view` | 查询管理端菜单与按钮权限树（前端页面路由 `/system/menu`，非超管收敛至自身子树） |
 | | `PUT /tpcm/system/menus` | `sys:menu:update` | 受控运维：仅编辑已有菜单名称、图标（页面）、排序、备注与启停状态（一级目录与菜单管理入口禁停用；锁定 `visibleFlag`、技术关键字段与授权模块） |
 | **数据字典** | `GET / POST / PUT / DELETE /tpcm/system/dicts/types` | `sys:dict:*` | 字典类型增删改查 |
 | | `GET / POST / PUT / DELETE /tpcm/system/dicts/items` | `sys:dict:*` | 字典数据项增删改查（含 `tagStyle` 标签颜色白名单校验） |
-| | `GET /tpcm/system/dicts/data/{dictCode}` | 登录态 | 业务页面按字典编码读取缓存字典项 |
-| **安全与系统参数** | `GET / PUT /tpcm/system/configs/security-policy` | `sys:config:view` / `update` | 语义化读取与保存口令/锁定/Token 安全策略 |
+| | `GET /tpcm/system/dicts/data/{dictCode}` | 登录态 | 业务页面按字典编码读取缓存启用字典项 |
+| | `GET /tpcm/system/dicts/runtime/{dictCode}` | 登录态 | 读取运行时字典快照（含父类型启停状态与全量字典项，支撑选值与历史回显分离） |
+| **安全配置** | `GET / PUT /tpcm/system/configs/security-policy` | `sys:config:view` / `update` | 语义化读取与保存口令/锁定/Token 安全策略 |
 | | `GET / POST / DELETE /tpcm/system/configs` | `sys:config:view` / `update` | 通用键值参数列表与自定义参数维护 |
-| **第三方凭证** | `GET / POST / PUT / DELETE /tpcm/system/open-apps` | `sys:openapp:*` | 第三方应用凭证管理（创建仅 `appName` 必填） |
+| **应用凭证** | `GET / POST / PUT / DELETE /tpcm/system/open-apps` | `sys:openapp:*` | 第三方应用凭证管理（`/list` 支持 `keyword` / `statusFlag` 筛选；创建仅 `appName` 必填） |
 | | `POST /tpcm/system/open-apps/{id}/rotate-secret` | `sys:openapp:update` | 一键轮换重置第三方 `AppSecret` |
-| **审计与监控** | `GET /tpcm/audit/oper/page` & `/export` | `sys:audit:view` / `export` | 操作审计日志分页检索与 Excel 流式导出 |
+| **系统升级** | `GET /tpcm/system/upgrades/overview` | `sys:upgrade:view` | 升级概览与记录列表（支持 `versionNo` / `upgradeStatus` 筛选） |
+| | `POST /tpcm/system/upgrades/upload` | `sys:upgrade:upload` | 上传 `.tar.gz`/`.zip` 升级包（自动按 `manifest.json` 逐文件校验 SHA-256） |
+| | `POST /tpcm/system/upgrades/{id}/execute` & `/rollback` | `sys:upgrade:exec` / `rollback` | 触发受控升级或单次回退上一版（回退失败进入 `ROLLBACK_FAILED` 支持重试） |
+| | `GET /tpcm/system/upgrades/{id}/log` | `sys:upgrade:view` | 查看升级/回退执行日志 |
+| | `DELETE /tpcm/system/upgrades/{id}` | `sys:upgrade:upload` | 物理删除 `READY`/`FAILED` 升级记录并清理包文件 |
+| **审计与监控** | `GET /tpcm/audit/oper/export/check` | `sys:audit:export` | 操作审计导出条数预检（上限 20,000 条） |
+| | `GET /tpcm/audit/oper/page` & `/export` | `sys:audit:view` / `export` | 操作审计日志分页检索与主键游标分批 Excel 流式导出 |
 | | `GET /tpcm/audit/login/page` | `sys:audit:view` | 登录与会话安全审计日志分页检索 |
 | | `GET /tpcm/monitor/db-pool` & `/server` | `sys:monitor:view` | 采集 HikariCP 连接池、慢 SQL 与服务器运行监控指标 |
 
